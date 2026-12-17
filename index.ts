@@ -201,14 +201,23 @@ function getResultOutput(result: SingleResult): string {
   return getFinalOutput(result.messages) || '(no output)';
 }
 
-function truncateOutput(output: string, maxBytes: number): string {
+const TRUNCATION_NOTES = {
+  details: 'Full output preserved in tool details.',
+  discarded: 'Omitted text was discarded.',
+  neutral: '',
+};
+
+type TruncationNote = keyof typeof TRUNCATION_NOTES;
+
+function truncateOutput(output: string, maxBytes: number, note: TruncationNote): string {
   const byteLength = Buffer.byteLength(output, 'utf8');
   if (byteLength <= maxBytes) return output;
 
   const truncated = Buffer.from(output)
     .toString('utf8', 0, maxBytes)
     .replace(/\uFFFD$/, '');
-  return `${truncated}\n\n[Output truncated: ${byteLength - Buffer.byteLength(truncated, 'utf8')} bytes omitted. Full output preserved in tool details.]`;
+  const noteText = TRUNCATION_NOTES[note];
+  return `${truncated}\n\n[Output truncated: ${byteLength - Buffer.byteLength(truncated, 'utf8')} bytes omitted.${noteText ? ` ${noteText}` : ''}]`;
 }
 
 type DisplayItem =
@@ -570,11 +579,21 @@ interface RunContext {
   signal: AbortSignal | undefined;
   onUpdate: OnUpdateCallback | undefined;
   limit: (output: string) => string;
+  limitPrevious: (output: string) => string;
 }
 
 async function runChain(
   chain: SubagentItem[],
-  { defaultCwd, parent, projectTrusted, modelRegistry, signal, onUpdate, limit }: RunContext,
+  {
+    defaultCwd,
+    parent,
+    projectTrusted,
+    modelRegistry,
+    signal,
+    onUpdate,
+    limit,
+    limitPrevious,
+  }: RunContext,
 ): Promise<SubagentResult> {
   const results: SingleResult[] = [];
   let previousOutput = '';
@@ -624,7 +643,7 @@ async function runChain(
         isError: true,
       };
     }
-    previousOutput = limit(getFinalOutput(result.messages));
+    previousOutput = limitPrevious(getFinalOutput(result.messages));
   }
   return {
     content: [{ type: 'text', text: previousOutput || '(no output)' }],
@@ -752,6 +771,7 @@ async function runSubagent(
   onUpdate: OnUpdateCallback | undefined,
   ctx: ExtensionContext,
   nesting: { depth: number; maxDepth: number },
+  background = false,
 ): Promise<SubagentResult> {
   const maxOutputBytes = params.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
   const baseParent: ParentSettings = {
@@ -769,7 +789,9 @@ async function runSubagent(
     modelRegistry: ctx.modelRegistry,
     signal,
     onUpdate,
-    limit: (output) => truncateOutput(output, maxOutputBytes),
+    limit: (output) => truncateOutput(output, maxOutputBytes, background ? 'discarded' : 'details'),
+    limitPrevious: (output) =>
+      truncateOutput(output, maxOutputBytes, background ? 'discarded' : 'neutral'),
   };
 
   const { chain = [], tasks = [], task } = params;
@@ -925,7 +947,7 @@ export default function (pi: ExtensionAPI) {
       const controller = new AbortController();
       backgroundJobs.set(jobId, controller);
       updateStatus(ctx);
-      runSubagent(params, controller.signal, undefined, ctx, nesting).then(
+      runSubagent(params, controller.signal, undefined, ctx, nesting, true).then(
         (result) => {
           backgroundJobs.delete(jobId);
           updateStatus(ctx);

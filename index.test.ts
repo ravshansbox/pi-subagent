@@ -616,7 +616,10 @@ test('truncates long parallel output without splitting characters', async () => 
 
 test('truncates long single output by default', async () => {
   const result = await getTool().execute('1', { task: 'big-emoji' }, undefined, undefined, ctx);
-  assert.match(result.content[0]?.text ?? '', /^a😀+\n\n\[Output truncated/u);
+  assert.match(
+    result.content[0]?.text ?? '',
+    /^a😀+\n\n\[Output truncated: \d+ bytes omitted\. Full output preserved in tool details\.\]$/u,
+  );
 });
 
 test('truncates output to the requested maximum', async () => {
@@ -656,6 +659,7 @@ test('truncates previous output passed to the next chain step', async () => {
   );
   const task = childCalls()[1]!.task;
   assert.match(task, /^Task: after a(😀){250}\n\n\[Output truncated/u);
+  assert.doesNotMatch(task, /tool details/);
 });
 
 test('runs a chain step whose expanded task is 1 MiB', async () => {
@@ -1009,6 +1013,34 @@ test('returns at once from a background subagent and delivers its result as a fo
     sent[0]!.message.content,
     'Background subagent job 1 finished:\n\ndone: Task: find bugs',
   );
+});
+
+test('reports discarded truncated output in a background follow-up', async () => {
+  const { tool, sent } = loadExtension();
+  await tool.execute('1', { task: 'big-emoji', background: true }, undefined, undefined, ctx);
+  await waitFor(() => sent.length === 1);
+  assert.match(
+    sent[0]!.message.content,
+    /\[Output truncated: \d+ bytes omitted\. Omitted text was discarded\.\]/u,
+  );
+  assert.doesNotMatch(sent[0]!.message.content, /tool details/);
+});
+
+test('reports discarded truncated output in a background chain follow-up', async () => {
+  const { tool, sent } = loadExtension();
+  await tool.execute(
+    '1',
+    { chain: [{ task: 'one' }, { task: 'big-emoji' }], background: true },
+    undefined,
+    undefined,
+    ctx,
+  );
+  await waitFor(() => sent.length === 1);
+  assert.match(
+    sent[0]!.message.content,
+    /\[Output truncated: \d+ bytes omitted\. Omitted text was discarded\.\]/u,
+  );
+  assert.doesNotMatch(sent[0]!.message.content, /tool details/);
 });
 
 test('delivers a failed background subagent as failed', async () => {

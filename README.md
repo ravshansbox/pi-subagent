@@ -19,7 +19,7 @@ Pi loads the extension from `./index.ts`, adapted from pi's `examples/extensions
   - parallel: `{ tasks: [...] }`, up to 8 tasks, 4 at a time
   - chain: `{ chain: [...] }`, where `{previous}` is replaced with the previous step's output
 
-Output returned to the model is limited to 50 KB per subagent, and so is `{previous}`. The model can raise this with `maxOutputBytes`, up to 1 MB. The full output stays in the tool details.
+Output returned to the model is limited to 50 KB per subagent, and so is `{previous}`. The model can raise this with `maxOutputBytes`, up to 1 MB. Foreground calls keep the full output in the tool details. Background follow-ups do not carry tool details, so omitted text is discarded.
 
 Each subagent runs in a separate `pi` process with its own context window, and receives its task through stdin so large tasks and `{previous}` output are not limited by the OS argument size. It inherits the parent session's current provider, model and thinking level, passed as `--provider`, `--model` and `--thinking`. Override them with optional `provider`, `model` and `thinkingLevel` fields, either at the top level for all subagents in the call or per task or chain step. `provider` and `model` must be provided together.
 
