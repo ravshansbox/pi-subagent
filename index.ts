@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { AgentToolResult, ThinkingLevel } from '@earendil-works/pi-agent-core';
-import type { Message } from '@earendil-works/pi-ai';
+import { getSupportedThinkingLevels, type Message } from '@earendil-works/pi-ai';
 import {
   type ExtensionAPI,
   type ExtensionContext,
@@ -762,6 +762,35 @@ async function runSubagent(
   };
 }
 
+const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+
+const SubagentOptionsParams = Type.Object({
+  provider: Type.Optional(Type.String({ description: 'Only list models from this provider' })),
+});
+
+function listSubagentOptions(
+  params: Static<typeof SubagentOptionsParams>,
+  ctx: ExtensionContext,
+): string {
+  const models = ctx.modelRegistry
+    .getAvailable()
+    .filter((model) => !params.provider || model.provider === params.provider);
+  const byProvider = new Map<string, string[]>();
+  for (const model of models) {
+    const lines = byProvider.get(model.provider) ?? [];
+    lines.push(`  ${model.id}: ${getSupportedThinkingLevels(model).join(', ')}`);
+    byProvider.set(model.provider, lines);
+  }
+  const providers = [...byProvider.keys()].sort();
+  return [
+    `Current provider: ${ctx.model?.provider ?? '(none)'}`,
+    `Current model: ${ctx.model?.id ?? '(none)'}`,
+    `Current thinking level: ${ctx.thinkingLevel ?? '(none)'}`,
+    `Thinking levels: ${THINKING_LEVELS.join(', ')}`,
+    ...providers.flatMap((provider) => ['', provider, ...byProvider.get(provider)!.sort()]),
+  ].join('\n');
+}
+
 function isValidMaxDepth(value: unknown): value is number {
   return Number.isInteger(value) && (value as number) >= 0;
 }
@@ -815,12 +844,34 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.registerTool({
+    name: 'subagent_options',
+    label: 'Subagent options',
+    description:
+      'List the current provider, model and thinking level, and the available providers, models and thinking levels for subagents.',
+    parameters: SubagentOptionsParams,
+
+    async execute(
+      _toolCallId,
+      params: Static<typeof SubagentOptionsParams>,
+      _signal,
+      _onUpdate,
+      ctx,
+    ) {
+      return {
+        content: [{ type: 'text', text: listSubagentOptions(params, ctx) }],
+        details: undefined,
+      };
+    },
+  });
+
+  pi.registerTool({
     name: 'subagent',
     label: 'Subagent',
     description: [
       'Delegate tasks to subagents with isolated context.',
       'Modes: single (task), parallel (tasks array), chain (sequential with {previous} placeholder).',
       'Subagents inherit the parent provider, model and thinking level; override them per call or per task.',
+      'Call subagent_options to list available providers, models and thinking levels.',
     ].join(' '),
     parameters: depth > 0 ? Type.Omit(SubagentParams, ['background']) : SubagentParams,
 

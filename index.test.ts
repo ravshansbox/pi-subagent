@@ -7,6 +7,7 @@ import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import extension from './index.ts';
 
 type Tool = {
+  name: string;
   parameters: { properties: Record<string, unknown> };
   execute: (
     id: string,
@@ -94,12 +95,12 @@ type SentMessage = {
 };
 
 function loadExtension(settings: Record<string, unknown> = {}) {
-  let tool: Tool | undefined;
+  const tools = new Map<string, Tool>();
   const sent: SentMessage[] = [];
   const handlers: Record<string, ((...args: unknown[]) => unknown)[]> = {};
   const pi = {
     registerTool: (t: Tool) => {
-      tool = t;
+      tools.set(t.name, t);
     },
     sendMessage: (message: SentMessage['message'], options: unknown) => {
       sent.push({ message, options });
@@ -110,12 +111,19 @@ function loadExtension(settings: Record<string, unknown> = {}) {
     getSettings: () => settings,
   } as unknown as ExtensionAPI;
   extension(pi);
+  const tool = tools.get('subagent');
   assert.ok(tool);
-  return { tool, sent, handlers };
+  return { tool, tools, sent, handlers };
 }
 
 function getTool(): Tool {
   return loadExtension().tool;
+}
+
+function getOptionsTool(): Tool {
+  const tool = loadExtension().tools.get('subagent_options');
+  assert.ok(tool);
+  return tool;
 }
 
 function registersTool(): boolean {
@@ -827,6 +835,65 @@ test('does not offer agent selection', () => {
     'tasks',
     'thinkingLevel',
   ]);
+});
+
+test('lists current defaults, thinking levels and available models', async () => {
+  const modelRegistry = {
+    getAvailable: () => [
+      { provider: 'openai', id: 'plain', reasoning: false },
+      {
+        provider: 'anthropic',
+        id: 'claude-opus-5-5',
+        reasoning: true,
+        thinkingLevelMap: { xhigh: 'xhigh', max: 'max' },
+      },
+    ],
+  };
+  const result = await getOptionsTool().execute('1', {}, undefined, undefined, {
+    ...ctx,
+    modelRegistry,
+  });
+  assert.deepEqual(
+    result.content[0]?.text,
+    [
+      'Current provider: anthropic',
+      'Current model: claude-opus-5-5',
+      'Current thinking level: medium',
+      'Thinking levels: off, minimal, low, medium, high, xhigh, max',
+      '',
+      'anthropic',
+      '  claude-opus-5-5: off, minimal, low, medium, high, xhigh, max',
+      '',
+      'openai',
+      '  plain: off',
+    ].join('\n'),
+  );
+});
+
+test('filters available models to the requested provider', async () => {
+  const modelRegistry = {
+    getAvailable: () => [
+      { provider: 'openai', id: 'plain', reasoning: false },
+      { provider: 'anthropic', id: 'claude-opus-5-5', reasoning: false },
+    ],
+  };
+  const result = await getOptionsTool().execute('1', { provider: 'openai' }, undefined, undefined, {
+    ...ctx,
+    model: { provider: 'openai', id: 'plain', contextWindow: 100000 },
+    modelRegistry,
+  });
+  assert.deepEqual(
+    result.content[0]?.text,
+    [
+      'Current provider: openai',
+      'Current model: plain',
+      'Current thinking level: medium',
+      'Thinking levels: off, minimal, low, medium, high, xhigh, max',
+      '',
+      'openai',
+      '  plain: off',
+    ].join('\n'),
+  );
 });
 
 test('returns at once from a background subagent and delivers its result as a follow-up', async () => {

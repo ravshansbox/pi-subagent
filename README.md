@@ -23,6 +23,8 @@ Output returned to the model is limited to 50 KB per subagent, and so is `{previ
 
 Each subagent runs in a separate `pi` process with its own context window. It inherits the parent session's current provider, model and thinking level, passed as `--provider`, `--model` and `--thinking`. Override them with optional `provider`, `model` and `thinkingLevel` fields, either at the top level for all subagents in the call or per task or chain step. `provider` and `model` must be provided together.
 
+Before choosing overrides, the model can call `subagent_options` to see the current defaults, available providers and models, and the thinking levels each model supports. Pass `{ provider }` to list models from just that provider.
+
 The collapsed result shows one line per subagent, with its status (`running`, `done` or `failed`) and usage, or the first line of its error. Press Ctrl+O to expand it.
 
 Add `background: true` to any mode to return at once. The result arrives later as a follow-up message, which starts a new turn once the agent is idle. Up to 5 background jobs can run at once. The status line shows how many background subagents are running. Esc does not stop them, but they are stopped when the session shuts down.
