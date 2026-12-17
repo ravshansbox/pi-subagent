@@ -393,7 +393,6 @@ async function runSingleAgent({
     }
   };
 
-  args.push(`Task: ${task}`);
   if (signal?.aborted) throw new Error('Subagent was aborted');
   let wasAborted = false;
 
@@ -407,8 +406,10 @@ async function runSingleAgent({
         PI_SUBAGENT_MAX_DEPTH: String(settings.maxDepth),
       },
       shell: false,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['pipe', 'pipe', 'pipe'],
     });
+    proc.stdin.on('error', () => {});
+    proc.stdin.end(`Task: ${task}`);
     let buffer = '';
     let killTimer: NodeJS.Timeout | undefined;
     const killProc = () => {

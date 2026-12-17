@@ -38,11 +38,13 @@ fs.writeFileSync(
   `#!/usr/bin/env node
 const fs = require('node:fs');
 const args = process.argv.slice(2);
-if (args[args.length - 1].includes('ignore-term')) {
+const stdinTask = fs.readFileSync(0, 'utf8');
+const task = stdinTask || args[args.length - 1] || '';
+if (task.includes('ignore-term')) {
   process.on('SIGTERM', () => {});
   setInterval(() => {}, 1000);
 }
-fs.appendFileSync(${JSON.stringify(argsFile)}, JSON.stringify(args) + '\\n');
+fs.appendFileSync(${JSON.stringify(argsFile)}, JSON.stringify({ args, task: stdinTask }) + '\\n');
 fs.appendFileSync(
   ${JSON.stringify(envFile)},
   JSON.stringify({
@@ -50,18 +52,19 @@ fs.appendFileSync(
     maxDepth: process.env.PI_SUBAGENT_MAX_DEPTH,
   }) + '\\n',
 );
-if (args[args.length - 1].includes('hang')) {
+if (task.includes('hang')) {
   fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
   setInterval(() => {}, 1000);
 }
-const task = args[args.length - 1];
 if (task.includes('big-stderr')) process.stderr.write('e'.repeat(200000));
 if (task.includes('crash')) process.kill(process.pid, 'SIGKILL');
 const message = {
   role: 'assistant',
   content: task.includes('two-parts')
     ? [{ type: 'text', text: 'part 1' }, { type: 'text', text: 'part 2' }]
-    : [{ type: 'text', text: task.includes('big-emoji') ? 'a' + '😀'.repeat(20000) : 'done: ' + task }],
+    : task.includes('huge-output')
+      ? [{ type: 'text', text: 'z'.repeat(1048575) }]
+      : [{ type: 'text', text: task.includes('big-emoji') ? 'a' + '😀'.repeat(20000) : 'done: ' + task }],
   usage: task.includes('cached')
     ? { input: 50, output: 1, cacheRead: 30, cacheWrite: 20, totalTokens: 101, cost: { total: 0 } }
     : { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { total: 0 } },
@@ -243,12 +246,16 @@ function messagesWith(...paths: string[]) {
   return [{ role: 'assistant', content: [{ type: 'text', text: 'line 1\nline 2' }, ...toolCalls] }];
 }
 
-function childArgs(): string[][] {
+function childCalls(): { args: string[]; task: string }[] {
   return fs
     .readFileSync(argsFile, 'utf8')
     .trim()
     .split('\n')
-    .map((line) => JSON.parse(line) as string[]);
+    .map((line) => JSON.parse(line) as { args: string[]; task: string });
+}
+
+function childArgs(): string[][] {
+  return childCalls().map((call) => call.args);
 }
 
 const inherited = ['--provider', 'anthropic', '--model', 'claude-opus-5-5', '--thinking', 'medium'];
@@ -408,9 +415,9 @@ test('lets each parallel task override the top-level provider, model and thinkin
     undefined,
     ctx,
   );
-  const calls = childArgs();
-  const first = calls.find((args) => args.at(-1) === 'Task: one');
-  const second = calls.find((args) => args.at(-1) === 'Task: two');
+  const calls = childCalls();
+  const first = calls.find((call) => call.task === 'Task: one')?.args;
+  const second = calls.find((call) => call.task === 'Task: two')?.args;
   assert.ok(first);
   assert.ok(second);
   assert.deepEqual(first.slice(4, 10), [
@@ -643,8 +650,25 @@ test('truncates previous output passed to the next chain step', async () => {
     undefined,
     ctx,
   );
-  const task = childArgs()[1]!.at(-1)!;
+  const task = childCalls()[1]!.task;
   assert.match(task, /^Task: after a(😀){250}\n\n\[Output truncated/u);
+});
+
+test('runs a chain step whose expanded task is 1 MiB', async () => {
+  const result = await getTool().execute(
+    '1',
+    { chain: [{ task: 'huge-output' }, { task: 'after {previous}' }], maxOutputBytes: 1048576 },
+    undefined,
+    undefined,
+    ctx,
+  );
+  assert.equal(result.isError, undefined);
+  const calls = childCalls();
+  assert.equal(calls.length, 2);
+  for (const call of calls) {
+    assert.ok(call.args.every((arg) => !arg.startsWith('Task:')));
+  }
+  assert.match(calls[1]!.task, /^Task: after z{1048575}$/);
 });
 
 test('keeps only the end of long stderr', async () => {
