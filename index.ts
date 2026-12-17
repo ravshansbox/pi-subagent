@@ -1240,11 +1240,13 @@ export default function (pi: ExtensionAPI) {
       const withUsage = (text: string, usageStr: string) =>
         usageStr ? text + theme.fg('dim', ` • ${usageStr}`) : text;
 
+      const failureDiagnostic = (r: SingleResult) => r.errorMessage?.trim() || r.stderr.trim();
+
       const collapsedLine = (r: SingleResult, label: string) => {
         let text = `${resultStatus(r)} ${label}`;
         if (isFailedResult(r) && r.exitCode !== -1) {
           if (r.stopReason) text += ` ${theme.fg('error', `[${r.stopReason}]`)}`;
-          const error = (r.errorMessage || r.stderr).trim().split('\n')[0];
+          const error = failureDiagnostic(r).split('\n')[0];
           if (error) text += ` ${theme.fg('error', error)}`;
           return text;
         }
@@ -1290,6 +1292,13 @@ export default function (pi: ExtensionAPI) {
         }
       };
 
+      const addFailureDiagnostic = (container: Container, r: SingleResult) => {
+        if (resultStatus(r) !== 'failed') return;
+        const diagnostic = failureDiagnostic(r);
+        if (diagnostic)
+          container.addChild(new Text(theme.fg('error', `Error: ${diagnostic}`), 0, 0));
+      };
+
       const expandedList = (
         header: string,
         results: SingleResult[],
@@ -1302,6 +1311,7 @@ export default function (pi: ExtensionAPI) {
           const finalOutput = getFinalOutput(r.messages);
           container.addChild(new Spacer(1));
           container.addChild(new Text(`${heading(r)} ${resultStatus(r)}`, 0, 0));
+          addFailureDiagnostic(container, r);
           container.addChild(new Text(theme.fg('muted', 'Task: ') + theme.fg('dim', r.task), 0, 0));
           addToolCalls(container, getDisplayItems(r.messages));
           if (finalOutput) {
@@ -1332,8 +1342,7 @@ export default function (pi: ExtensionAPI) {
           let header = `${statusText} ${theme.fg('toolTitle', theme.bold(r.label))}`;
           if (isError && r.stopReason) header += ` ${theme.fg('error', `[${r.stopReason}]`)}`;
           container.addChild(new Text(header, 0, 0));
-          if (isError && r.errorMessage)
-            container.addChild(new Text(theme.fg('error', `Error: ${r.errorMessage}`), 0, 0));
+          addFailureDiagnostic(container, r);
           container.addChild(new Spacer(1));
           container.addChild(new Text(theme.fg('muted', '─── Task ───'), 0, 0));
           container.addChild(new Text(theme.fg('dim', r.task), 0, 0));

@@ -832,6 +832,63 @@ test('shows the first line of the error on a failed collapsed subagent', () => {
   assert.deepEqual(lines, ['failed subagent [error] boom']);
 });
 
+for (const [mode, heading] of [
+  ['single', 'failed subagent'],
+  ['parallel', '─── subagent failed'],
+  ['chain', '─── Step 1 failed'],
+] as const) {
+  for (const [description, errorMessage] of [
+    ['no explicit error', undefined],
+    ['a blank explicit error', ' \n'],
+  ] as const) {
+    test(`user expanding a failed ${mode} result with ${description} sees both stderr lines`, () => {
+      const result = {
+        label: 'subagent',
+        exitCode: 1,
+        errorMessage,
+        stderr: 'startup failed\nmissing config',
+        messages: [],
+      };
+      const expanded = renderResults(mode, [result], true);
+      const headingIndex = expanded.indexOf(heading);
+      assert.notEqual(headingIndex, -1);
+      assert.deepEqual(expanded.slice(headingIndex + 1, headingIndex + 3), [
+        'Error: startup failed',
+        'missing config',
+      ]);
+    });
+  }
+}
+
+test('user expanding a failed parallel task sees its explicit error instead of stderr', () => {
+  const text = renderResult(
+    'parallel',
+    {
+      label: 'task 1',
+      exitCode: 1,
+      errorMessage: 'invalid model\nchoose another model',
+      stderr: 'unrelated warning',
+      messages: [],
+    },
+    true,
+  );
+  assert.match(text, /─── task 1 failed\nError: invalid model\nchoose another model/);
+  assert.doesNotMatch(text, /unrelated warning/);
+});
+
+test('user viewing a collapsed failure with a blank explicit error sees only the first stderr line', () => {
+  const lines = renderResults('single', [
+    {
+      label: 'subagent',
+      exitCode: 1,
+      errorMessage: ' \n',
+      stderr: 'startup failed\nmissing config',
+      messages: [],
+    },
+  ]);
+  assert.deepEqual(lines, ['failed subagent startup failed']);
+});
+
 test('shows context percentage and short model name without cost', () => {
   const lines = renderResults('single', [
     {
