@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -30,6 +30,7 @@ const DEFAULT_MAX_OUTPUT_BYTES = 50 * 1024;
 const MAX_OUTPUT_BYTES_LIMIT = 1024 * 1024;
 const STDERR_CAP = 50 * 1024;
 const DEFAULT_MAX_DEPTH = 2;
+const SHUTDOWN_GRACE_MS = 5000;
 
 function formatTokens(count: number): string {
   if (count < 1000) return count.toString();
@@ -432,7 +433,7 @@ async function runSingleAgent({
       proc.kill('SIGTERM');
       killTimer = setTimeout(() => {
         if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
-      }, 5000);
+      }, SHUTDOWN_GRACE_MS);
     };
     signal?.addEventListener('abort', killProc, { once: true });
     const stopWatchingAbort = () => {
@@ -573,6 +574,34 @@ const SubagentParams = Type.Object({
     }),
   ),
 });
+
+const BackgroundBashParams = Type.Object({
+  command: Type.String({ description: 'Bash command to run in the background' }),
+});
+
+interface BackgroundBashJob {
+  child: ChildProcess;
+  closeLog: () => void;
+  exited: Promise<void>;
+  killTimer: NodeJS.Timeout | undefined;
+}
+
+function stopBackgroundBashJob(job: BackgroundBashJob): void {
+  const pid = job.child.pid;
+  if (pid === undefined) return;
+  try {
+    process.kill(-pid, 'SIGTERM');
+  } catch {
+    return;
+  }
+  job.killTimer = setTimeout(() => {
+    try {
+      process.kill(-pid, 'SIGKILL');
+    } catch {
+      return;
+    }
+  }, SHUTDOWN_GRACE_MS);
+}
 
 type SubagentResult = AgentToolResult<SubagentDetails> & { isError?: boolean };
 
@@ -884,6 +913,7 @@ export default function (pi: ExtensionAPI) {
     number,
     { controller: AbortController; done: Promise<SubagentResult> }
   >();
+  const backgroundBashJobs = new Map<number, BackgroundBashJob>();
   let nextJobId = 1;
 
   const updateStatus = (ctx: ExtensionContext) => {
@@ -899,7 +929,13 @@ export default function (pi: ExtensionAPI) {
     const jobs = [...backgroundJobs.values()];
     backgroundJobs.clear();
     for (const job of jobs) job.controller.abort();
-    await Promise.allSettled(jobs.map((job) => job.done));
+    const bashJobs = [...backgroundBashJobs.values()];
+    backgroundBashJobs.clear();
+    for (const job of bashJobs) stopBackgroundBashJob(job);
+    await Promise.allSettled([
+      ...jobs.map((job) => job.done),
+      ...bashJobs.map((job) => job.exited),
+    ]);
   });
 
   pi.registerTool({
@@ -922,6 +958,106 @@ export default function (pi: ExtensionAPI) {
       };
     },
   });
+
+  if (depth === 0)
+    pi.registerTool({
+      name: 'background_bash',
+      label: 'Background bash',
+      description: [
+        'Start a long-running Bash command in the background and return at once.',
+        'Returns the pid and a log path; standard output and standard error are appended to the log while the command runs and after it exits.',
+        'A notice with the exit code, or the terminating signal, is shown when the command finishes, without starting a model turn.',
+      ].join(' '),
+      parameters: BackgroundBashParams,
+
+      async execute(
+        _toolCallId,
+        params: Static<typeof BackgroundBashParams>,
+        _signal,
+        _onUpdate,
+        ctx,
+      ) {
+        const jobId = nextJobId++;
+        const logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-background-bash-'));
+        const logPath = path.join(logDir, 'output.log');
+        const logFd = fs.openSync(logPath, 'a');
+        let logClosed = false;
+        const closeLog = () => {
+          if (logClosed) return;
+          logClosed = true;
+          fs.closeSync(logFd);
+        };
+        const child = spawn('bash', ['-c', params.command], {
+          cwd: ctx.cwd,
+          stdio: ['ignore', logFd, logFd],
+          detached: true,
+        });
+        let launched = false;
+        let launchError: Error | undefined;
+        let resolveLaunched!: (ok: boolean) => void;
+        const launch = new Promise<boolean>((resolve) => {
+          resolveLaunched = resolve;
+        });
+        let resolveExited!: () => void;
+        const exited = new Promise<void>((resolve) => {
+          resolveExited = resolve;
+        });
+        const job: BackgroundBashJob = { child, closeLog, exited, killTimer: undefined };
+        backgroundBashJobs.set(jobId, job);
+        child.once('spawn', () => {
+          launched = true;
+          resolveLaunched(true);
+        });
+        child.once('error', (error: Error) => {
+          launchError = error;
+          resolveLaunched(false);
+          resolveExited();
+        });
+        child.once('exit', (code: number | null, signal: NodeJS.Signals | null) => {
+          clearTimeout(job.killTimer);
+          closeLog();
+          resolveExited();
+          if (!launched) return;
+          if (!backgroundBashJobs.delete(jobId)) return;
+          pi.sendMessage(
+            {
+              customType: 'background-bash-result',
+              content: `Background command job ${jobId} (pid ${child.pid}) ${
+                code !== null ? `exited with code ${code}` : `was terminated by signal ${signal}`
+              }. Output: ${logPath}`,
+              display: true,
+            },
+            { triggerTurn: false, deliverAs: 'followUp' },
+          );
+        });
+
+        if (!(await launch)) {
+          backgroundBashJobs.delete(jobId);
+          closeLog();
+          fs.rmSync(logDir, { recursive: true, force: true });
+          return {
+            content: [
+              {
+                type: 'text',
+                text: `Failed to start the background command: ${launchError?.message ?? 'unknown error'}`,
+              },
+            ],
+            details: undefined,
+            isError: true,
+          };
+        }
+
+        return {
+          content: [
+            {
+              type: 'text',
+              text: `Started background command job ${jobId} (pid ${child.pid}). Output is logged at ${logPath}.`,
+            },
+          ],
+          details: undefined,
+        };
+      },
+    });
 
   pi.registerTool({
     name: 'subagent',

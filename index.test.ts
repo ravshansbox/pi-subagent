@@ -1273,6 +1273,107 @@ test('stops background subagents when the session shuts down', async () => {
   assert.equal(sent.length, 0);
 });
 
+function loadExtensionWithBash() {
+  const loaded = loadExtension();
+  const bashTool = loaded.tools.get('background_bash');
+  assert.ok(bashTool);
+  return { ...loaded, bashTool };
+}
+
+function parseBackgroundBashStart(result: { content: { type: string; text: string }[] }): {
+  pid: number;
+  logPath: string;
+} {
+  const match = (result.content[0]?.text ?? '').match(
+    /^Started background command job \d+ \(pid (\d+)\)\. Output is logged at (.*)\.$/,
+  );
+  assert.ok(match, `unexpected start message: ${result.content[0]?.text}`);
+  return { pid: Number(match[1]), logPath: match[2]! };
+}
+
+test('user starting a background command gets its pid and log path without waiting for it to finish', async () => {
+  const { bashTool, sent, handlers } = loadExtensionWithBash();
+  const result = await bashTool.execute('1', { command: 'sleep 5' }, undefined, undefined, ctx);
+  assert.equal(result.isError, undefined);
+  const { pid, logPath } = parseBackgroundBashStart(result);
+  assert.ok(fs.existsSync(logPath));
+  assert.doesNotThrow(() => process.kill(pid, 0));
+  assert.equal(sent.length, 0);
+  for (const handler of handlers['session_shutdown'] ?? []) await handler();
+  assert.throws(() => process.kill(pid, 0));
+});
+
+test('user reading the log path of a running background command sees its stdout and stderr, and still can after it exits', async () => {
+  const { bashTool, sent } = loadExtensionWithBash();
+  const result = await bashTool.execute(
+    '1',
+    { command: 'echo out-early; echo err-early >&2; sleep 0.5; echo out-late; echo err-late >&2' },
+    undefined,
+    undefined,
+    ctx,
+  );
+  const { logPath } = parseBackgroundBashStart(result);
+  await waitFor(() => fs.readFileSync(logPath, 'utf8').includes('err-early'));
+  assert.equal(sent.length, 0);
+  const early = fs.readFileSync(logPath, 'utf8');
+  assert.ok(early.includes('out-early') && early.includes('err-early'));
+  await waitFor(() => sent.length === 1);
+  const late = fs.readFileSync(logPath, 'utf8');
+  assert.ok(late.includes('out-late') && late.includes('err-late'));
+});
+
+test('delivers a background command completion notice with its exit code without starting a model turn', async () => {
+  const { bashTool, sent } = loadExtensionWithBash();
+  await bashTool.execute('1', { command: 'exit 3' }, undefined, undefined, ctx);
+  await waitFor(() => sent.length === 1);
+  assert.match(sent[0]!.message.content, /exited with code 3\./);
+  assert.deepEqual(sent[0]!.options, { triggerTurn: false, deliverAs: 'followUp' });
+});
+
+test('reports the terminating signal of a background command that has no exit code', async () => {
+  const { bashTool, sent } = loadExtensionWithBash();
+  await bashTool.execute('1', { command: 'kill -TERM $$' }, undefined, undefined, ctx);
+  await waitFor(() => sent.length === 1);
+  assert.match(sent[0]!.message.content, /was terminated by signal SIGTERM\./);
+});
+
+test('user starting a background command that cannot be launched sees the failure instead of a pid', async () => {
+  const { bashTool, sent } = loadExtensionWithBash();
+  const result = await bashTool.execute('1', { command: 'echo hi' }, undefined, undefined, {
+    ...ctx,
+    cwd: path.join(binDir, 'no-such-dir'),
+  });
+  assert.equal(result.isError, true);
+  assert.match(result.content[0]?.text ?? '', /^Failed to start the background command: /);
+  assert.equal(sent.length, 0);
+});
+
+test('stops background commands and their child processes when the session shuts down', async () => {
+  const { bashTool, sent, handlers } = loadExtensionWithBash();
+  const childPidFile = path.join(binDir, 'bash-child-pid');
+  fs.rmSync(childPidFile, { force: true });
+  await bashTool.execute(
+    '1',
+    { command: `sleep 60 & echo $! > ${JSON.stringify(childPidFile)}; wait` },
+    undefined,
+    undefined,
+    ctx,
+  );
+  await waitFor(() => fs.existsSync(childPidFile));
+  const childPid = Number(fs.readFileSync(childPidFile, 'utf8'));
+  assert.doesNotThrow(() => process.kill(childPid, 0));
+  for (const handler of handlers['session_shutdown'] ?? []) await handler();
+  await waitFor(() => {
+    try {
+      process.kill(childPid, 0);
+      return false;
+    } catch {
+      return true;
+    }
+  });
+  assert.equal(sent.length, 0);
+});
+
 test('passes depth 1 and the default max depth of 2 to a subagent', async () => {
   await loadExtension().tool.execute('1', { task: 'one' }, undefined, undefined, ctx);
   assert.deepEqual(childEnvs(), [{ depth: '1', maxDepth: '2' }]);
@@ -1341,4 +1442,20 @@ test('does not run subagents in the background inside a subagent', async () => {
   );
   assert.equal(result.content[0]?.text, 'done: Task: one');
   assert.equal(sent.length, 0);
+});
+
+test('does not offer the background_bash tool inside a subagent', () => {
+  const registersBashTool = () => {
+    let registered = false;
+    const pi = {
+      registerTool: (t: Tool) => {
+        if (t.name === 'background_bash') registered = true;
+      },
+      on: () => {},
+    } as unknown as ExtensionAPI;
+    extension(pi);
+    return registered;
+  };
+  assert.equal(registersBashTool(), true);
+  assert.equal(withEnv({ PI_SUBAGENT_DEPTH: '1' }, registersBashTool), false);
 });
