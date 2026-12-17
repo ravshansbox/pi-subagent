@@ -33,6 +33,9 @@ const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-subagent-test-'));
 const argsFile = path.join(binDir, 'args.jsonl');
 const pidFile = path.join(binDir, 'pid');
 const envFile = path.join(binDir, 'env.jsonl');
+const cwdFile = path.join(binDir, 'cwd');
+const nestedDir = path.join(binDir, 'nested');
+fs.mkdirSync(nestedDir);
 fs.writeFileSync(
   path.join(binDir, 'pi'),
   `#!/usr/bin/env node
@@ -45,6 +48,7 @@ if (task.includes('ignore-term')) {
   setInterval(() => {}, 1000);
 }
 fs.appendFileSync(${JSON.stringify(argsFile)}, JSON.stringify({ args, task: stdinTask }) + '\\n');
+fs.appendFileSync(${JSON.stringify(cwdFile)}, process.cwd() + '\\n');
 fs.appendFileSync(
   ${JSON.stringify(envFile)},
   JSON.stringify({
@@ -277,6 +281,7 @@ beforeEach(() => {
   fs.rmSync(argsFile, { force: true });
   fs.rmSync(pidFile, { force: true });
   fs.rmSync(envFile, { force: true });
+  fs.rmSync(cwdFile, { force: true });
 });
 
 test('passes the parent provider, model and thinking level to a single subagent', async () => {
@@ -329,6 +334,12 @@ test('granting project trust in the parent lets a same-cwd subagent load project
   const args = childArgs()[0]!;
   assert.ok(args.includes('--approve'));
   assert.ok(!args.includes('--no-approve'));
+});
+
+test('a subagent with a relative cwd resolves it against the session directory', async () => {
+  await getTool().execute('1', { task: 'find bugs', cwd: 'nested' }, undefined, undefined, ctx);
+  const cwds = fs.readFileSync(cwdFile, 'utf8').trim().split('\n');
+  assert.deepEqual(cwds, [fs.realpathSync(nestedDir)]);
 });
 
 test('a subagent in another cwd never receives the parent project trust decision', async () => {

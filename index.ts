@@ -374,7 +374,7 @@ async function runSingleAgent({
   makeDetails,
 }: SingleAgentOptions): Promise<SingleResult> {
   const settings = applyOverride(parent, override ?? {}, modelRegistry);
-  const effectiveCwd = cwd ?? defaultCwd;
+  const effectiveCwd = cwd === undefined ? defaultCwd : path.resolve(defaultCwd, cwd);
   const args: string[] = ['--mode', 'json', '-p', '--no-session'];
   if (settings.provider && settings.model) {
     args.push('--provider', settings.provider, '--model', settings.model);
