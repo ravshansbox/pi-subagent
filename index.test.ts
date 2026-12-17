@@ -1159,6 +1159,26 @@ test('refuses more than 5 running background subagents', async () => {
   assert.match(result.content[0]?.text ?? '', /5 background subagent jobs are already running/);
 });
 
+test(
+  'user shutting down the session waits for a background subagent that ignores SIGTERM to exit',
+  { timeout: 10000 },
+  async () => {
+    const { tool, sent, handlers } = loadExtension();
+    await tool.execute(
+      '1',
+      { task: 'ignore-term hang', background: true },
+      undefined,
+      undefined,
+      ctx,
+    );
+    await waitFor(() => fs.existsSync(pidFile));
+    const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+    for (const handler of handlers['session_shutdown'] ?? []) await handler();
+    assert.throws(() => process.kill(pid, 0));
+    assert.equal(sent.length, 0);
+  },
+);
+
 test('stops background subagents when the session shuts down', async () => {
   const { tool, sent, handlers } = loadExtension();
   await tool.execute('1', { task: 'hang', background: true }, undefined, undefined, ctx);

@@ -875,7 +875,10 @@ export default function (pi: ExtensionAPI) {
     );
   });
 
-  const backgroundJobs = new Map<number, AbortController>();
+  const backgroundJobs = new Map<
+    number,
+    { controller: AbortController; done: Promise<SubagentResult> }
+  >();
   let nextJobId = 1;
 
   const updateStatus = (ctx: ExtensionContext) => {
@@ -887,9 +890,11 @@ export default function (pi: ExtensionAPI) {
     );
   };
 
-  pi.on('session_shutdown', () => {
-    for (const controller of backgroundJobs.values()) controller.abort();
+  pi.on('session_shutdown', async () => {
+    const jobs = [...backgroundJobs.values()];
     backgroundJobs.clear();
+    for (const job of jobs) job.controller.abort();
+    await Promise.allSettled(jobs.map((job) => job.done));
   });
 
   pi.registerTool({
@@ -951,9 +956,10 @@ export default function (pi: ExtensionAPI) {
 
       const jobId = nextJobId++;
       const controller = new AbortController();
-      backgroundJobs.set(jobId, controller);
+      const done = runSubagent(params, controller.signal, undefined, ctx, nesting, true);
+      backgroundJobs.set(jobId, { controller, done });
       updateStatus(ctx);
-      runSubagent(params, controller.signal, undefined, ctx, nesting, true).then(
+      done.then(
         (result) => {
           backgroundJobs.delete(jobId);
           updateStatus(ctx);
