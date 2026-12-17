@@ -544,7 +544,7 @@ const SubagentParams = Type.Object({
   background: Type.Optional(
     Type.Boolean({
       description:
-        'Run in the background and return at once. The result arrives later as a follow-up message.',
+        'Run in the background and return at once; use for work that does not block the next step. The result arrives later as a follow-up message.',
     }),
   ),
 });
@@ -881,6 +881,7 @@ export default function (pi: ExtensionAPI) {
       'Modes: single (task), parallel (tasks array), chain (sequential with {previous} placeholder).',
       'Subagents inherit the parent provider, model and thinking level; override them per call or per task.',
       'Call subagent_options to list available providers, models and thinking levels.',
+      'Set background to true to return at once and receive the result later as a follow-up message; use it for work that does not block the next step.',
     ].join(' '),
     parameters: depth > 0 ? Type.Omit(SubagentParams, ['background']) : SubagentParams,
 
