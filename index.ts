@@ -932,36 +932,37 @@ export default function (pi: ExtensionAPI) {
     },
 
     renderCall(args, theme) {
+      const lines: string[] = [];
+      const preview = (task: string) => task.replace(/\s+/g, ' ').trim();
       if (args.chain && args.chain.length > 0) {
-        let text =
+        lines.push(
           theme.fg('toolTitle', theme.bold('subagent ')) +
-          theme.fg('accent', `chain (${args.chain.length} steps)`);
+            theme.fg('accent', `chain (${args.chain.length} steps)`),
+        );
         for (let i = 0; i < Math.min(args.chain.length, 3); i++) {
           const step = args.chain[i]!;
-          const cleanTask = step.task.replace(/\{previous\}/g, '').trim();
-          const preview = shorten(cleanTask, 40);
-          text += '\n  ' + theme.fg('muted', `${i + 1}.`) + theme.fg('dim', ` ${preview}`);
+          const cleanTask = preview(step.task.replace(/\{previous\}/g, ''));
+          lines.push('  ' + theme.fg('muted', `${i + 1}.`) + theme.fg('dim', ` ${cleanTask}`));
         }
         if (args.chain.length > 3)
-          text += `\n  ${theme.fg('muted', `... +${args.chain.length - 3} more`)}`;
-        return new Text(text, 0, 0);
-      }
-      if (args.tasks && args.tasks.length > 0) {
-        let text =
+          lines.push(`  ${theme.fg('muted', `... +${args.chain.length - 3} more`)}`);
+      } else if (args.tasks && args.tasks.length > 0) {
+        lines.push(
           theme.fg('toolTitle', theme.bold('subagent ')) +
-          theme.fg('accent', `parallel (${args.tasks.length} tasks)`);
+            theme.fg('accent', `parallel (${args.tasks.length} tasks)`),
+        );
         for (const t of args.tasks.slice(0, 3)) {
-          const preview = shorten(t.task, 40);
-          text += `\n  ${theme.fg('dim', preview)}`;
+          lines.push(`  ${theme.fg('dim', preview(t.task))}`);
         }
         if (args.tasks.length > 3)
-          text += `\n  ${theme.fg('muted', `... +${args.tasks.length - 3} more`)}`;
-        return new Text(text, 0, 0);
+          lines.push(`  ${theme.fg('muted', `... +${args.tasks.length - 3} more`)}`);
+      } else {
+        lines.push(theme.fg('toolTitle', theme.bold('subagent')));
+        lines.push(`  ${theme.fg('dim', args.task ? preview(args.task) : '...')}`);
       }
-      const preview = args.task ? shorten(args.task, 60) : '...';
-      let text = theme.fg('toolTitle', theme.bold('subagent'));
-      text += `\n  ${theme.fg('dim', preview)}`;
-      return new Text(text, 0, 0);
+      const container = new Container();
+      for (const line of lines) container.addChild(new TruncatedText(line, 0, 0));
+      return container;
     },
 
     renderResult(result, { expanded }, theme) {

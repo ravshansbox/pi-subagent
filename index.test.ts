@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { beforeEach, test } from 'node:test';
+import { stripVTControlCharacters } from 'node:util';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import extension from './index.ts';
 
@@ -20,6 +21,7 @@ type Tool = {
     details?: unknown;
     isError?: boolean;
   }>;
+  renderCall: (args: unknown, theme: unknown) => { render: (width: number) => string[] };
   renderResult: (
     result: unknown,
     options: { expanded: boolean },
@@ -190,6 +192,31 @@ function renderResults(
 
 function renderResult(mode: string, result: Record<string, unknown>, expanded = false): string {
   return renderResults(mode, [result], expanded).join('\n');
+}
+
+const longTask = `${'review the repository '.repeat(10)}end`;
+
+function renderCall(args: Record<string, unknown>, width: number): string[] {
+  return getTool()
+    .renderCall(args, plainTheme)
+    .render(width)
+    .map((line) => stripVTControlCharacters(line).trimEnd());
+}
+
+for (const [mode, args] of [
+  ['parallel', { tasks: [{ task: longTask }, { task: longTask }] }],
+  ['chain', { chain: [{ task: longTask }, { task: longTask }] }],
+  ['single', { task: longTask }],
+] as const) {
+  test(`user starting a ${mode} subagent sees task previews that fill the terminal width`, () => {
+    const previews = renderCall(args, 100).filter((line) => line.includes('review'));
+
+    assert.ok(previews.length > 0);
+    for (const line of previews) {
+      assert.ok(line.length > 90, `preview too short: ${line}`);
+      assert.ok(line.length <= 100, `preview too long: ${line}`);
+    }
+  });
 }
 
 const usedUsage = { input: 1200, output: 300, cacheRead: 1200, cacheWrite: 300, turns: 2 };
