@@ -335,7 +335,11 @@ test('lets each parallel task override the top-level provider, model and thinkin
     ctx,
   );
   const calls = childArgs();
-  assert.deepEqual(calls[0]!.slice(4, 10), [
+  const first = calls.find((args) => args.at(-1) === 'Task: one');
+  const second = calls.find((args) => args.at(-1) === 'Task: two');
+  assert.ok(first);
+  assert.ok(second);
+  assert.deepEqual(first.slice(4, 10), [
     '--provider',
     'openai',
     '--model',
@@ -343,7 +347,7 @@ test('lets each parallel task override the top-level provider, model and thinkin
     '--thinking',
     'high',
   ]);
-  assert.deepEqual(calls[1]!.slice(4, 10), [
+  assert.deepEqual(second.slice(4, 10), [
     '--provider',
     'google',
     '--model',
