@@ -1144,7 +1144,7 @@ export default function (pi: ExtensionAPI) {
       'Modes: single (task), parallel (tasks array), chain (sequential with {previous} placeholder).',
       'Subagents inherit the parent provider, model and thinking level; override them per call or per task.',
       'Call subagent_options to list available providers, models and thinking levels.',
-      'Set background to true to return at once and receive the result later as a follow-up message, except in print mode (pi -p), where the call waits and returns the result directly.',
+      'Set background to true to return at once and receive the result later as a follow-up message, except in one-shot modes (pi -p and pi --mode json), where the call waits and returns the result directly.',
     ].join(' '),
     parameters: depth > 0 ? Type.Omit(SubagentParams, ['background']) : SubagentParams,
 
@@ -1157,7 +1157,8 @@ export default function (pi: ExtensionAPI) {
           isError: true,
         };
       const nesting = getNesting();
-      if (depth > 0 || ctx.mode === 'print' || !params.background)
+      const canRunInBackground = depth === 0 && (ctx.mode === 'tui' || ctx.mode === 'rpc');
+      if (!canRunInBackground || !params.background)
         return runSubagent(params, signal, onUpdate, ctx, nesting);
 
       if (backgroundJobs.size >= MAX_BACKGROUND_JOBS)

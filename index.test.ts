@@ -104,6 +104,7 @@ const ctx = {
   hasUI: false,
   model: { provider: 'anthropic', id: 'claude-opus-5-5', contextWindow: 200000 },
   thinkingLevel: 'medium',
+  mode: 'tui',
   isProjectTrusted: () => true,
 };
 
@@ -1250,19 +1251,21 @@ test('returns at once from a background subagent and delivers its result as a fo
   );
 });
 
-test('user delegating a background task in print mode gets the result before Pi exits', async () => {
-  const { tool, sent, handlers } = loadExtension();
-  const result = await tool.execute(
-    '1',
-    { task: 'sum the invoice', background: true },
-    undefined,
-    undefined,
-    { ...ctx, mode: 'print' },
-  );
-  for (const handler of handlers['session_shutdown'] ?? []) await handler();
-  assert.equal(sent.length, 0);
-  assert.equal(result.content[0]?.text, 'done: Task: sum the invoice');
-});
+for (const mode of ['print', 'json'] as const) {
+  test(`user delegating a background task in ${mode} mode gets the result before Pi exits`, async () => {
+    const { tool, sent, handlers } = loadExtension();
+    const result = await tool.execute(
+      '1',
+      { task: 'sum the invoice', background: true },
+      undefined,
+      undefined,
+      { ...ctx, mode },
+    );
+    for (const handler of handlers['session_shutdown'] ?? []) await handler();
+    assert.equal(sent.length, 0);
+    assert.equal(result.content[0]?.text, 'done: Task: sum the invoice');
+  });
+}
 
 test('reports discarded truncated output in a background follow-up', async () => {
   const { tool, sent } = loadExtension();

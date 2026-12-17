@@ -33,7 +33,7 @@ The collapsed result shows one line per subagent, with its status (`running`, `d
 
 Add `background: true` to any mode to return at once. The result arrives later as a follow-up message, which starts a new turn once the agent is idle. Up to 5 background jobs can run at once. The status line shows how many background subagents are running. Esc does not stop them, but they are stopped when the session shuts down. Session shutdown waits for them to exit, forcing a child that ignores `SIGTERM` to stop after a grace period.
 
-In print mode (`pi -p`), `background: true` waits for the subagent and returns its result directly instead of sending a follow-up.
+In one-shot modes (`pi -p` and `pi --mode json`), `background: true` waits for the subagent and returns its result directly instead of sending a follow-up.
 
 Subagents can start their own subagents, up to a maximum depth. The default is 2, which allows main → subagent → subagent. Subagents at the maximum depth do not get the `subagent` tool. To change it, set `subagent.maxDepth` in `settings.json`:
 
