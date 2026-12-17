@@ -26,6 +26,8 @@ import { type Static, Type } from 'typebox';
 
 const MAX_PARALLEL_TASKS = 8;
 const MAX_CONCURRENCY = 4;
+const RUNNING_EXIT_CODE = -1;
+const QUEUED_EXIT_CODE = -2;
 const MAX_BACKGROUND_JOBS = 5;
 const DEFAULT_MAX_OUTPUT_BYTES = 50 * 1024;
 const MAX_OUTPUT_BYTES_LIMIT = 1024 * 1024;
@@ -205,6 +207,15 @@ function isFailedResult(result: SingleResult): boolean {
   );
 }
 
+function parallelProgress(results: SingleResult[]) {
+  const running = results.filter((result) => result.exitCode === RUNNING_EXIT_CODE).length;
+  const queued = results.filter((result) => result.exitCode === QUEUED_EXIT_CODE).length;
+  const pending = running + queued;
+  const done = results.length - pending;
+  const text = `${done}/${results.length} done, ${running} running${queued ? `, ${queued} queued` : ''}`;
+  return { pending, text };
+}
+
 function getResultOutput(result: SingleResult): string {
   if (isFailedResult(result)) {
     return result.errorMessage || result.stderr || getFinalOutput(result.messages) || '(no output)';
@@ -361,6 +372,7 @@ interface SingleAgentOptions {
   step?: number | undefined;
   signal: AbortSignal | undefined;
   onUpdate: OnUpdateCallback | undefined;
+  updateOnSpawn?: boolean;
   makeDetails: (results: SingleResult[]) => SubagentDetails;
 }
 
@@ -376,6 +388,7 @@ async function runSingleAgent({
   step,
   signal,
   onUpdate,
+  updateOnSpawn,
   makeDetails,
 }: SingleAgentOptions): Promise<SingleResult> {
   const settings = applyOverride(parent, override ?? {}, modelRegistry);
@@ -408,7 +421,7 @@ async function runSingleAgent({
     if (onUpdate) {
       onUpdate({
         content: [{ type: 'text', text: getFinalOutput(currentResult.messages) || '(running...)' }],
-        details: makeDetails([{ ...currentResult, exitCode: -1 }]),
+        details: makeDetails([{ ...currentResult, exitCode: RUNNING_EXIT_CODE }]),
       });
     }
   };
@@ -428,6 +441,7 @@ async function runSingleAgent({
       shell: false,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
+    if (updateOnSpawn) proc.once('spawn', emitUpdate);
     proc.stdin.on('error', () => {});
     proc.stdin.end(`Task: ${task}`);
     let buffer = '';
@@ -732,7 +746,7 @@ async function runParallel(
   const allResults: SingleResult[] = tasks.map((t, i) => ({
     label: `task ${i + 1}`,
     task: t.task,
-    exitCode: -1,
+    exitCode: QUEUED_EXIT_CODE,
     messages: [],
     stderr: '',
     usage: emptyUsage(),
@@ -740,15 +754,8 @@ async function runParallel(
 
   const emitParallelUpdate = () => {
     if (onUpdate) {
-      const running = allResults.filter((r) => r.exitCode === -1).length;
-      const done = allResults.filter((r) => r.exitCode !== -1).length;
       onUpdate({
-        content: [
-          {
-            type: 'text',
-            text: `Parallel: ${done}/${allResults.length} done, ${running} running...`,
-          },
-        ],
+        content: [{ type: 'text', text: `Parallel: ${parallelProgress(allResults).text}...` }],
         details: makeDetails('parallel')([...allResults]),
       });
     }
@@ -767,10 +774,11 @@ async function runParallel(
       signal,
       onUpdate: (partial) => {
         if (partial.details?.results[0]) {
-          allResults[index] = { ...partial.details.results[0], exitCode: -1 };
+          allResults[index] = partial.details.results[0];
           emitParallelUpdate();
         }
       },
+      updateOnSpawn: true,
       makeDetails: makeDetails('parallel'),
     });
     allResults[index] = result;
@@ -1228,12 +1236,13 @@ export default function (pi: ExtensionAPI) {
       const mdTheme = getMarkdownTheme();
 
       const resultStatus = (r: SingleResult) => {
-        if (r.exitCode === -1) return 'running';
+        if (r.exitCode === QUEUED_EXIT_CODE) return 'queued';
+        if (r.exitCode === RUNNING_EXIT_CODE) return 'running';
         return isFailedResult(r) ? 'failed' : 'done';
       };
 
       const groupStatus = (results: SingleResult[]) => {
-        if (results.some((r) => r.exitCode === -1)) return 'running';
+        if (results.some((r) => r.exitCode === RUNNING_EXIT_CODE)) return 'running';
         return results.some(isFailedResult) ? 'failed' : 'done';
       };
 
@@ -1243,8 +1252,9 @@ export default function (pi: ExtensionAPI) {
       const failureDiagnostic = (r: SingleResult) => r.errorMessage?.trim() || r.stderr.trim();
 
       const collapsedLine = (r: SingleResult, label: string) => {
-        let text = `${resultStatus(r)} ${label}`;
-        if (isFailedResult(r) && r.exitCode !== -1) {
+        const status = resultStatus(r);
+        let text = `${status} ${label}`;
+        if (status === 'failed') {
           if (r.stopReason) text += ` ${theme.fg('error', `[${r.stopReason}]`)}`;
           const error = failureDiagnostic(r).split('\n')[0];
           if (error) text += ` ${theme.fg('error', error)}`;
@@ -1332,8 +1342,8 @@ export default function (pi: ExtensionAPI) {
 
       const [r] = details.results;
       if (details.mode === 'single' && r && details.results.length === 1) {
-        const isError = r.exitCode !== -1 && isFailedResult(r);
         const statusText = resultStatus(r);
+        const isError = statusText === 'failed';
         const displayItems = getDisplayItems(r.messages);
         const finalOutput = getFinalOutput(r.messages);
 
@@ -1397,18 +1407,12 @@ export default function (pi: ExtensionAPI) {
       }
 
       if (details.mode === 'parallel') {
-        const running = details.results.filter((r) => r.exitCode === -1).length;
-        const successCount = details.results.filter(
-          (r) => r.exitCode !== -1 && !isFailedResult(r),
-        ).length;
-        const failCount = details.results.filter(
-          (r) => r.exitCode !== -1 && isFailedResult(r),
-        ).length;
-        const isRunning = running > 0;
-        const statusText = groupStatus(details.results);
+        const progress = parallelProgress(details.results);
+        const isRunning = progress.pending > 0;
+        const statusText = isRunning ? 'running' : groupStatus(details.results);
         const status = isRunning
-          ? `${successCount + failCount}/${details.results.length} done, ${running} running`
-          : `${successCount}/${details.results.length} tasks`;
+          ? progress.text
+          : `${details.results.filter((r) => !isFailedResult(r)).length}/${details.results.length} tasks`;
 
         const header = `${statusText} ${theme.fg('toolTitle', theme.bold('parallel '))}${theme.fg('accent', status)}`;
 

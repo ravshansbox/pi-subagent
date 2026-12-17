@@ -84,6 +84,12 @@ if (task.includes('split-utf8')) {
 } else {
   process.stdout.write(line);
 }
+const gate = task.match(/^Task: gated-(\\d+)$/)?.[1];
+if (gate) {
+  const interval = setInterval(() => {
+    if (fs.existsSync(${JSON.stringify(binDir)} + '/release-' + gate)) clearInterval(interval);
+  }, 20);
+}
 if (task.includes('exit-fail')) process.exitCode = 1;
 `,
   { mode: 0o755 },
@@ -769,6 +775,49 @@ test('reports a parallel task as running until its process exits', async () => {
   assert.equal(updates[0], 'Parallel: 0/1 done, 1 running...');
 });
 
+test('user running eight parallel tasks sees queued tasks start as slots open and finish on exit', async () => {
+  const tool = getTool();
+  const taskNumbers = Array.from({ length: 8 }, (_, index) => index + 1);
+  const updates: { text: string; lines: string[] }[] = [];
+  const release = (taskNumber: number) =>
+    fs.writeFileSync(path.join(binDir, `release-${taskNumber}`), '');
+  const batch = tool.execute(
+    '1',
+    { tasks: taskNumbers.map((taskNumber) => ({ task: `gated-${taskNumber}` })) },
+    undefined,
+    (partial) => {
+      const lines = tool.renderResult(partial, { expanded: false }, plainTheme).render(200);
+      updates.push({ text: partial.content[0]!.text, lines: lines.map((line) => line.trimEnd()) });
+    },
+    ctx,
+  );
+  try {
+    await waitFor(
+      () => updates.at(-1)?.lines.filter((line) => line.includes('1 turn')).length === 4,
+    );
+    const initial = updates.at(-1)!;
+    assert.equal(initial.text, 'Parallel: 0/8 done, 4 running, 4 queued...');
+    assert.equal(initial.lines[0], 'running parallel 0/8 done, 4 running, 4 queued');
+    for (const taskNumber of taskNumbers) {
+      const status = taskNumber <= 4 ? 'running' : 'queued';
+      assert.ok(initial.lines[taskNumber]?.startsWith(`  ${status} task ${taskNumber}`));
+    }
+
+    release(1);
+    await waitFor(() => updates.at(-1)?.lines[5]?.includes('1 turn') === true);
+    const next = updates.at(-1)!;
+    assert.equal(next.text, 'Parallel: 1/8 done, 4 running, 3 queued...');
+    assert.equal(next.lines[0], 'running parallel 1/8 done, 4 running, 3 queued');
+    assert.match(next.lines[1]!, /^  done task 1/);
+    assert.match(next.lines[5]!, /^  running task 5/);
+    assert.equal(next.lines[6], '  queued task 6');
+  } finally {
+    taskNumbers.forEach(release);
+    await batch;
+  }
+  assert.match((await batch).content[0]!.text, /^Parallel: 8\/8 succeeded/);
+});
+
 test('shows a chain step that stopped with an error as failed', () => {
   const text = renderResult('chain', { exitCode: 0, stopReason: 'error', messages: [] });
   assert.match(text, /failed chain 0\/1 steps/);
@@ -1057,6 +1106,24 @@ test('kills a subagent that ignores SIGTERM after abort', { timeout: 10000 }, as
   await waitFor(() => fs.existsSync(argsFile));
   controller.abort();
   await assert.rejects(run, /aborted/);
+});
+
+test('user submitting an already cancelled parallel batch sees no running updates', async () => {
+  const controller = new AbortController();
+  controller.abort();
+  const updates: string[] = [];
+  const run = getTool().execute(
+    '1',
+    { tasks: Array.from({ length: 8 }, (_, index) => ({ task: `task ${index + 1}` })) },
+    controller.signal,
+    (partial) => updates.push(partial.content[0]!.text),
+    ctx,
+  );
+  await assert.rejects(run, /aborted/);
+  assert.deepEqual(
+    updates.filter((text) => /\b[1-9]\d* running\b/.test(text)),
+    [],
+  );
 });
 
 test('user aborting a parallel batch rejects it', async () => {
