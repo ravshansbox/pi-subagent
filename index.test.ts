@@ -251,6 +251,199 @@ test('passes the parent provider, model and thinking level to chained subagents'
   for (const args of calls) assertInherits(args);
 });
 
+test('passes a per-subagent provider, model and thinking level to a single subagent', async () => {
+  const result = await getTool().execute(
+    '1',
+    { task: 'find bugs', provider: 'openai', model: 'gpt-5', thinkingLevel: 'high' },
+    undefined,
+    undefined,
+    ctx,
+  );
+  assert.equal(result.isError, undefined);
+  assert.deepEqual(childArgs()[0]!.slice(4, 10), [
+    '--provider',
+    'openai',
+    '--model',
+    'gpt-5',
+    '--thinking',
+    'high',
+  ]);
+});
+
+test('applies a top-level provider, model and thinking level to parallel subagents', async () => {
+  await getTool().execute(
+    '1',
+    {
+      tasks: [{ task: 'one' }, { task: 'two' }],
+      provider: 'openai',
+      model: 'gpt-5',
+      thinkingLevel: 'low',
+    },
+    undefined,
+    undefined,
+    ctx,
+  );
+  for (const args of childArgs())
+    assert.deepEqual(args.slice(4, 10), [
+      '--provider',
+      'openai',
+      '--model',
+      'gpt-5',
+      '--thinking',
+      'low',
+    ]);
+});
+
+test('applies a top-level provider, model and thinking level to chained subagents', async () => {
+  await getTool().execute(
+    '1',
+    {
+      chain: [{ task: 'one' }, { task: 'after {previous}' }],
+      provider: 'openai',
+      model: 'gpt-5',
+      thinkingLevel: 'low',
+    },
+    undefined,
+    undefined,
+    ctx,
+  );
+  for (const args of childArgs())
+    assert.deepEqual(args.slice(4, 10), [
+      '--provider',
+      'openai',
+      '--model',
+      'gpt-5',
+      '--thinking',
+      'low',
+    ]);
+});
+
+test('lets each parallel task override the top-level provider, model and thinking level', async () => {
+  await getTool().execute(
+    '1',
+    {
+      tasks: [
+        { task: 'one', thinkingLevel: 'high' },
+        { task: 'two', provider: 'google', model: 'gemini-3' },
+      ],
+      provider: 'openai',
+      model: 'gpt-5',
+      thinkingLevel: 'low',
+    },
+    undefined,
+    undefined,
+    ctx,
+  );
+  const calls = childArgs();
+  assert.deepEqual(calls[0]!.slice(4, 10), [
+    '--provider',
+    'openai',
+    '--model',
+    'gpt-5',
+    '--thinking',
+    'high',
+  ]);
+  assert.deepEqual(calls[1]!.slice(4, 10), [
+    '--provider',
+    'google',
+    '--model',
+    'gemini-3',
+    '--thinking',
+    'low',
+  ]);
+});
+
+test('lets each chain step override the top-level provider, model and thinking level', async () => {
+  await getTool().execute(
+    '1',
+    {
+      chain: [
+        { task: 'one', thinkingLevel: 'high' },
+        { task: 'after {previous}', provider: 'google', model: 'gemini-3' },
+      ],
+      provider: 'openai',
+      model: 'gpt-5',
+      thinkingLevel: 'low',
+    },
+    undefined,
+    undefined,
+    ctx,
+  );
+  const calls = childArgs();
+  assert.deepEqual(calls[0]!.slice(4, 10), [
+    '--provider',
+    'openai',
+    '--model',
+    'gpt-5',
+    '--thinking',
+    'high',
+  ]);
+  assert.deepEqual(calls[1]!.slice(4, 10), [
+    '--provider',
+    'google',
+    '--model',
+    'gemini-3',
+    '--thinking',
+    'low',
+  ]);
+});
+
+test('rejects a provider without a model and starts no subagent', async () => {
+  const tool = getTool();
+  const topLevel = await tool.execute(
+    '1',
+    { task: 'one', provider: 'openai' },
+    undefined,
+    undefined,
+    ctx,
+  );
+  assert.equal(topLevel.isError, true);
+  assert.match(topLevel.content[0]?.text ?? '', /provider and model must be provided together/i);
+  assert.equal(fs.existsSync(argsFile), false);
+  const item = await tool.execute(
+    '1',
+    { tasks: [{ task: 'one', model: 'gpt-5' }] },
+    undefined,
+    undefined,
+    ctx,
+  );
+  assert.equal(item.isError, true);
+  assert.match(item.content[0]?.text ?? '', /provider and model must be provided together/i);
+  assert.equal(fs.existsSync(argsFile), false);
+  const step = await tool.execute(
+    '1',
+    { chain: [{ task: 'one' }, { task: 'two', provider: 'openai' }] },
+    undefined,
+    undefined,
+    ctx,
+  );
+  assert.equal(step.isError, true);
+  assert.match(step.content[0]?.text ?? '', /provider and model must be provided together/i);
+  assert.equal(fs.existsSync(argsFile), false);
+});
+
+test('shows the overridden model context window and thinking level', async () => {
+  const tool = getTool();
+  const modelRegistry = {
+    find: (provider: string, model: string) =>
+      provider === 'openai' && model === 'gpt-5'
+        ? { contextWindow: 100000, reasoning: true }
+        : undefined,
+  };
+  const result = await tool.execute(
+    '1',
+    { task: 'find bugs', provider: 'openai', model: 'gpt-5', thinkingLevel: 'high' },
+    undefined,
+    undefined,
+    { ...ctx, modelRegistry },
+  );
+  const lines = tool
+    .renderResult(result, { expanded: false }, plainTheme)
+    .render(200)
+    .map((line) => line.trimEnd());
+  assert.deepEqual(lines, ['done subagent • gpt-5:high • 0%/100k • 1 turn']);
+});
+
 test('inserts previous output literally in chained tasks', async () => {
   const result = await getTool().execute(
     '1',
@@ -624,8 +817,11 @@ test('does not offer agent selection', () => {
     'chain',
     'cwd',
     'maxOutputBytes',
+    'model',
+    'provider',
     'task',
     'tasks',
+    'thinkingLevel',
   ]);
 });
 

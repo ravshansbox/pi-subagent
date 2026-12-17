@@ -268,9 +268,63 @@ interface ParentSettings {
   maxDepth: number;
 }
 
+interface SubagentOverride {
+  provider?: string | undefined;
+  model?: string | undefined;
+  thinkingLevel?: ThinkingLevel | undefined;
+}
+
+interface SubagentItem extends SubagentOverride {
+  task: string;
+  cwd?: string | undefined;
+}
+
+function hasPartialModelOverride(override: SubagentOverride): boolean {
+  const hasProvider = override.provider !== undefined;
+  const hasModel = override.model !== undefined;
+  return hasProvider !== hasModel;
+}
+
+function validateSubagentOverrides(params: {
+  provider?: string | undefined;
+  model?: string | undefined;
+  tasks?: readonly SubagentOverride[] | undefined;
+  chain?: readonly SubagentOverride[] | undefined;
+}): string | undefined {
+  if (hasPartialModelOverride(params)) return 'Provider and model must be provided together.';
+  for (const [index, task] of (params.tasks ?? []).entries()) {
+    if (hasPartialModelOverride(task))
+      return `Task ${index + 1}: provider and model must be provided together.`;
+  }
+  for (const [index, step] of (params.chain ?? []).entries()) {
+    if (hasPartialModelOverride(step))
+      return `Chain step ${index + 1}: provider and model must be provided together.`;
+  }
+  return undefined;
+}
+
+function applyOverride(
+  base: ParentSettings,
+  override: SubagentOverride,
+  modelRegistry: ExtensionContext['modelRegistry'] | undefined,
+): ParentSettings {
+  const settings: ParentSettings = { ...base };
+  if (override.provider !== undefined && override.model !== undefined) {
+    const model = modelRegistry?.find(override.provider, override.model);
+    settings.provider = override.provider;
+    settings.model = override.model;
+    settings.contextWindow = model?.contextWindow;
+    settings.reasoning = model?.reasoning;
+  }
+  if (override.thinkingLevel !== undefined) settings.thinkingLevel = override.thinkingLevel;
+  return settings;
+}
+
 interface SingleAgentOptions {
   defaultCwd: string;
   parent: ParentSettings;
+  override?: SubagentOverride | undefined;
+  modelRegistry?: ExtensionContext['modelRegistry'] | undefined;
   label: string;
   task: string;
   cwd?: string | undefined;
@@ -283,6 +337,8 @@ interface SingleAgentOptions {
 async function runSingleAgent({
   defaultCwd,
   parent,
+  override,
+  modelRegistry,
   label,
   task,
   cwd,
@@ -291,12 +347,14 @@ async function runSingleAgent({
   onUpdate,
   makeDetails,
 }: SingleAgentOptions): Promise<SingleResult> {
+  const settings = applyOverride(parent, override ?? {}, modelRegistry);
   const args: string[] = ['--mode', 'json', '-p', '--no-session'];
-  if (parent.provider && parent.model) {
-    args.push('--provider', parent.provider, '--model', parent.model);
+  if (settings.provider && settings.model) {
+    args.push('--provider', settings.provider, '--model', settings.model);
   }
-  if (parent.thinkingLevel) args.push('--thinking', parent.thinkingLevel);
-  const model = parent.provider && parent.model ? `${parent.provider}/${parent.model}` : undefined;
+  if (settings.thinkingLevel) args.push('--thinking', settings.thinkingLevel);
+  const model =
+    settings.provider && settings.model ? `${settings.provider}/${settings.model}` : undefined;
 
   const currentResult: SingleResult = {
     label,
@@ -306,8 +364,8 @@ async function runSingleAgent({
     stderr: '',
     usage: emptyUsage(),
     model,
-    contextWindow: parent.contextWindow,
-    thinkingLevel: parent.reasoning ? parent.thinkingLevel || 'off' : undefined,
+    contextWindow: settings.contextWindow,
+    thinkingLevel: settings.reasoning ? settings.thinkingLevel || 'off' : undefined,
     step,
   };
 
@@ -330,8 +388,8 @@ async function runSingleAgent({
       cwd: cwd ?? defaultCwd,
       env: {
         ...process.env,
-        PI_SUBAGENT_DEPTH: String(parent.depth + 1),
-        PI_SUBAGENT_MAX_DEPTH: String(parent.maxDepth),
+        PI_SUBAGENT_DEPTH: String(settings.depth + 1),
+        PI_SUBAGENT_MAX_DEPTH: String(settings.maxDepth),
       },
       shell: false,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -416,14 +474,43 @@ async function runSingleAgent({
   return currentResult;
 }
 
+const ThinkingLevelSchema = Type.Union(
+  [
+    Type.Literal('off'),
+    Type.Literal('minimal'),
+    Type.Literal('low'),
+    Type.Literal('medium'),
+    Type.Literal('high'),
+    Type.Literal('xhigh'),
+    Type.Literal('max'),
+  ],
+  { description: 'Thinking level for the subagent; defaults to the parent thinking level' },
+);
+
+const SubagentOverrideProperties = {
+  provider: Type.Optional(
+    Type.String({
+      description: 'Provider for the subagent (requires model); defaults to the parent provider',
+    }),
+  ),
+  model: Type.Optional(
+    Type.String({
+      description: 'Model for the subagent (requires provider); defaults to the parent model',
+    }),
+  ),
+  thinkingLevel: Type.Optional(ThinkingLevelSchema),
+};
+
 const TaskItem = Type.Object({
   task: Type.String({ description: 'Task to delegate to the subagent' }),
   cwd: Type.Optional(Type.String({ description: 'Working directory for the subagent process' })),
+  ...SubagentOverrideProperties,
 });
 
 const ChainItem = Type.Object({
   task: Type.String({ description: 'Task with optional {previous} placeholder for prior output' }),
   cwd: Type.Optional(Type.String({ description: 'Working directory for the subagent process' })),
+  ...SubagentOverrideProperties,
 });
 
 const SubagentParams = Type.Object({
@@ -437,6 +524,7 @@ const SubagentParams = Type.Object({
   cwd: Type.Optional(
     Type.String({ description: 'Working directory for the subagent process (single mode)' }),
   ),
+  ...SubagentOverrideProperties,
   maxOutputBytes: Type.Optional(
     Type.Integer({
       minimum: 1,
@@ -461,14 +549,15 @@ const makeDetails =
 interface RunContext {
   defaultCwd: string;
   parent: ParentSettings;
+  modelRegistry: ExtensionContext['modelRegistry'] | undefined;
   signal: AbortSignal | undefined;
   onUpdate: OnUpdateCallback | undefined;
   limit: (output: string) => string;
 }
 
 async function runChain(
-  chain: { task: string; cwd?: string | undefined }[],
-  { defaultCwd, parent, signal, onUpdate, limit }: RunContext,
+  chain: SubagentItem[],
+  { defaultCwd, parent, modelRegistry, signal, onUpdate, limit }: RunContext,
 ): Promise<SubagentResult> {
   const results: SingleResult[] = [];
   let previousOutput = '';
@@ -493,6 +582,8 @@ async function runChain(
     const result = await runSingleAgent({
       defaultCwd,
       parent,
+      override: step,
+      modelRegistry,
       label: `step ${i + 1}`,
       task: taskWithContext,
       cwd: step.cwd,
@@ -524,8 +615,8 @@ async function runChain(
 }
 
 async function runParallel(
-  tasks: { task: string; cwd?: string | undefined }[],
-  { defaultCwd, parent, signal, onUpdate, limit }: RunContext,
+  tasks: SubagentItem[],
+  { defaultCwd, parent, modelRegistry, signal, onUpdate, limit }: RunContext,
 ): Promise<SubagentResult> {
   if (tasks.length > MAX_PARALLEL_TASKS)
     return {
@@ -568,6 +659,8 @@ async function runParallel(
     const result = await runSingleAgent({
       defaultCwd,
       parent,
+      override: t,
+      modelRegistry,
       label: `task ${index + 1}`,
       task: t.task,
       cwd: t.cwd,
@@ -641,16 +734,18 @@ async function runSubagent(
   nesting: { depth: number; maxDepth: number },
 ): Promise<SubagentResult> {
   const maxOutputBytes = params.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
+  const baseParent: ParentSettings = {
+    ...nesting,
+    provider: ctx.model?.provider,
+    model: ctx.model?.id,
+    contextWindow: ctx.model?.contextWindow,
+    reasoning: ctx.model?.reasoning,
+    thinkingLevel: ctx.thinkingLevel,
+  };
   const run: RunContext = {
     defaultCwd: ctx.cwd,
-    parent: {
-      ...nesting,
-      provider: ctx.model?.provider,
-      model: ctx.model?.id,
-      contextWindow: ctx.model?.contextWindow,
-      reasoning: ctx.model?.reasoning,
-      thinkingLevel: ctx.thinkingLevel,
-    },
+    parent: applyOverride(baseParent, params, ctx.modelRegistry),
+    modelRegistry: ctx.modelRegistry,
     signal,
     onUpdate,
     limit: (output) => truncateOutput(output, maxOutputBytes),
@@ -725,11 +820,18 @@ export default function (pi: ExtensionAPI) {
     description: [
       'Delegate tasks to subagents with isolated context.',
       'Modes: single (task), parallel (tasks array), chain (sequential with {previous} placeholder).',
-      'Subagents use the current provider, model and thinking level.',
+      'Subagents inherit the parent provider, model and thinking level; override them per call or per task.',
     ].join(' '),
     parameters: depth > 0 ? Type.Omit(SubagentParams, ['background']) : SubagentParams,
 
     async execute(_toolCallId, params: Static<typeof SubagentParams>, signal, onUpdate, ctx) {
+      const overrideError = validateSubagentOverrides(params);
+      if (overrideError)
+        return {
+          content: [{ type: 'text', text: overrideError }],
+          details: { mode: 'single', results: [] },
+          isError: true,
+        };
       const nesting = getNesting();
       if (depth > 0 || !params.background)
         return runSubagent(params, signal, onUpdate, ctx, nesting);
