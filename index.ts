@@ -1045,16 +1045,18 @@ export default function (pi: ExtensionAPI) {
         'Start a long-running Bash command in the background and return at once.',
         'Returns the pid and a log path; standard output and standard error are appended to the log while the command runs and after it exits.',
         'A notice with the exit code, or the terminating signal, is shown when the command finishes, without starting a model turn.',
+        'In one-shot modes (pi -p and pi --mode json), the call waits for the command to exit and returns the exit code, or the terminating signal, and the log path directly.',
       ].join(' '),
       parameters: BackgroundBashParams,
 
       async execute(
         _toolCallId,
         params: Static<typeof BackgroundBashParams>,
-        _signal,
+        signal,
         _onUpdate,
         ctx,
       ) {
+        const waitsForExit = ctx.mode !== 'tui' && ctx.mode !== 'rpc';
         const jobId = nextJobId++;
         const logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-background-bash-'));
         const logPath = path.join(logDir, 'output.log');
@@ -1080,7 +1082,12 @@ export default function (pi: ExtensionAPI) {
         const exited = new Promise<void>((resolve) => {
           resolveExited = resolve;
         });
-        backgroundBashJobs.set(jobId, { child, exited });
+        let resolveFinished!: (summary: string) => void;
+        const finished = new Promise<string>((resolve) => {
+          resolveFinished = resolve;
+        });
+        const job = { child, exited };
+        backgroundBashJobs.set(jobId, job);
         child.once('spawn', () => {
           launched = true;
           resolveLaunched(true);
@@ -1090,20 +1097,19 @@ export default function (pi: ExtensionAPI) {
           resolveLaunched(false);
           resolveExited();
         });
-        child.once('exit', (code: number | null, signal: NodeJS.Signals | null) => {
+        child.once('exit', (code: number | null, exitSignal: NodeJS.Signals | null) => {
           closeLog();
           resolveExited();
           if (!launched) return;
+          const summary = `Background command job ${jobId} (pid ${child.pid}) ${
+            code !== null ? `exited with code ${code}` : `was terminated by signal ${exitSignal}`
+          }. Output: ${logPath}`;
+          resolveFinished(summary);
           if (!backgroundBashJobs.has(jobId)) return;
           if (child.pid !== undefined) void forgetStoppedBashGroup(jobId, child.pid);
+          if (waitsForExit) return;
           pi.sendMessage(
-            {
-              customType: 'background-bash-result',
-              content: `Background command job ${jobId} (pid ${child.pid}) ${
-                code !== null ? `exited with code ${code}` : `was terminated by signal ${signal}`
-              }. Output: ${logPath}`,
-              display: true,
-            },
+            { customType: 'background-bash-result', content: summary, display: true },
             { triggerTurn: false, deliverAs: 'followUp' },
           );
         });
@@ -1122,6 +1128,15 @@ export default function (pi: ExtensionAPI) {
             details: undefined,
             isError: true,
           };
+        }
+
+        if (waitsForExit) {
+          const stop = () => void stopBackgroundBashJob(job);
+          if (signal?.aborted) stop();
+          else signal?.addEventListener('abort', stop, { once: true });
+          const summary = await finished;
+          signal?.removeEventListener('abort', stop);
+          return { content: [{ type: 'text', text: summary }], details: undefined };
         }
 
         return {

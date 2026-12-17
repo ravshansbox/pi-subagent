@@ -1490,6 +1490,53 @@ test('user starting a background command that cannot be launched sees the failur
   assert.equal(sent.length, 0);
 });
 
+for (const mode of ['print', 'json'] as const) {
+  test(`user running a background command in ${mode} mode keeps its output after Pi exits`, async () => {
+    const { bashTool, handlers } = loadExtensionWithBash();
+    const marker = path.join(binDir, `bash-${mode}-marker`);
+    fs.rmSync(marker, { force: true });
+    await bashTool.execute(
+      '1',
+      { command: `sleep 0.5; echo built > ${JSON.stringify(marker)}` },
+      undefined,
+      undefined,
+      { ...ctx, mode },
+    );
+    for (const handler of handlers['session_shutdown'] ?? []) await handler();
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    assert.equal(fs.existsSync(marker) && fs.readFileSync(marker, 'utf8'), 'built\n');
+  });
+
+  test(`user running a background command in ${mode} mode gets its exit code and log path as the result`, async () => {
+    const { bashTool, sent } = loadExtensionWithBash();
+    const result = await bashTool.execute(
+      '1',
+      { command: 'echo done; exit 3' },
+      undefined,
+      undefined,
+      { ...ctx, mode },
+    );
+    const text = result.content[0]?.text ?? '';
+    const match = text.match(/exited with code 3\. Output: (\S+)$/);
+    assert.ok(match, text);
+    assert.equal(fs.readFileSync(match[1]!, 'utf8'), 'done\n');
+    assert.equal(sent.length, 0);
+  });
+
+  test(`user aborting a background command in ${mode} mode stops it`, async () => {
+    const { bashTool, sent } = loadExtensionWithBash();
+    const controller = new AbortController();
+    const running = bashTool.execute('1', { command: 'sleep 30' }, controller.signal, undefined, {
+      ...ctx,
+      mode,
+    });
+    setTimeout(() => controller.abort(), 200);
+    const result = await running;
+    assert.match(result.content[0]?.text ?? '', /was terminated by signal SIGTERM\./);
+    assert.equal(sent.length, 0);
+  });
+}
+
 function isProcessRunning(pid: number): boolean {
   const { stdout, error } = spawnSync('ps', ['-p', String(pid), '-o', 'stat='], {
     encoding: 'utf8',
