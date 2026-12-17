@@ -957,8 +957,24 @@ test('shows a running single subagent as running, not succeeded', async () => {
 
 test('shows a running chain step as running, not succeeded', async () => {
   const lines = await renderFirstUpdate({ chain: [{ task: 'one' }, { task: 'two' }] }, false);
-  assert.match(lines[0]!, /^running chain/);
+  assert.match(lines[0]!, /^running chain 0\/2 steps/);
   assert.match(lines[1]!, /^ {2}running step 1/);
+});
+
+test('user viewing a chain that fails at step 2 sees the planned chain length', async () => {
+  const tool = getTool();
+  const result = await tool.execute(
+    '1',
+    { chain: [{ task: 'one' }, { task: 'exit-fail' }, { task: 'three' }] },
+    undefined,
+    undefined,
+    ctx,
+  );
+  const lines = tool
+    .renderResult(result, { expanded: false }, plainTheme)
+    .render(200)
+    .map((line) => line.trimEnd());
+  assert.match(lines[0]!, /^failed chain 1\/3 steps/);
 });
 
 test('kills a subagent that ignores SIGTERM after abort', { timeout: 10000 }, async () => {

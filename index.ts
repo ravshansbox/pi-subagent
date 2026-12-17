@@ -177,6 +177,7 @@ interface SingleResult {
 interface SubagentDetails {
   mode: 'single' | 'parallel' | 'chain';
   results: SingleResult[];
+  totalSteps?: number | undefined;
 }
 
 function getFinalOutput(messages: Message[]): string {
@@ -573,8 +574,8 @@ const SubagentParams = Type.Object({
 type SubagentResult = AgentToolResult<SubagentDetails> & { isError?: boolean };
 
 const makeDetails =
-  (mode: SubagentDetails['mode']) =>
-  (results: SingleResult[]): SubagentDetails => ({ mode, results });
+  (mode: SubagentDetails['mode'], totalSteps?: number) =>
+  (results: SingleResult[]): SubagentDetails => ({ mode, results, totalSteps });
 
 interface RunContext {
   defaultCwd: string;
@@ -602,6 +603,7 @@ async function runChain(
 ): Promise<SubagentResult> {
   const results: SingleResult[] = [];
   let previousOutput = '';
+  const chainDetails = makeDetails('chain', chain.length);
 
   for (let i = 0; i < chain.length; i++) {
     const step = chain[i]!;
@@ -614,7 +616,7 @@ async function runChain(
             const allResults = [...results, currentResult];
             onUpdate({
               content: partial.content,
-              details: makeDetails('chain')(allResults),
+              details: chainDetails(allResults),
             });
           }
         }
@@ -632,7 +634,7 @@ async function runChain(
       step: i + 1,
       signal,
       onUpdate: chainUpdate,
-      makeDetails: makeDetails('chain'),
+      makeDetails: chainDetails,
     });
     results.push(result);
 
@@ -644,7 +646,7 @@ async function runChain(
             text: `Chain stopped at step ${i + 1}: ${limit(getResultOutput(result))}`,
           },
         ],
-        details: makeDetails('chain')(results),
+        details: chainDetails(results),
         isError: true,
       };
     }
@@ -652,7 +654,7 @@ async function runChain(
   }
   return {
     content: [{ type: 'text', text: previousOutput || '(no output)' }],
-    details: makeDetails('chain')(results),
+    details: chainDetails(results),
   };
 }
 
@@ -1199,7 +1201,10 @@ export default function (pi: ExtensionAPI) {
           statusText +
           ' ' +
           theme.fg('toolTitle', theme.bold('chain ')) +
-          theme.fg('accent', `${successCount}/${details.results.length} steps`);
+          theme.fg(
+            'accent',
+            `${successCount}/${details.totalSteps ?? details.results.length} steps`,
+          );
 
         if (expanded)
           return expandedList(header, details.results, (r) =>
