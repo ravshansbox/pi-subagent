@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import type { AgentToolResult, ThinkingLevel } from '@earendil-works/pi-agent-core';
 import { getSupportedThinkingLevels, type Message } from '@earendil-works/pi-ai';
 import {
@@ -11,7 +12,15 @@ import {
   getMarkdownTheme,
   type ThemeColor,
 } from '@earendil-works/pi-coding-agent';
-import { Container, Markdown, Spacer, Text, TruncatedText } from '@earendil-works/pi-tui';
+import {
+  Container,
+  Markdown,
+  Spacer,
+  Text,
+  TruncatedText,
+  truncateToWidth,
+  visibleWidth,
+} from '@earendil-works/pi-tui';
 import { type Static, Type } from 'typebox';
 
 const MAX_PARALLEL_TASKS = 8;
@@ -932,36 +941,50 @@ export default function (pi: ExtensionAPI) {
     },
 
     renderCall(args, theme) {
-      const lines: string[] = [];
-      const preview = (task: string) => task.replace(/\s+/g, ' ').trim();
+      const container = new Container();
+      const addLine = (line: string) => container.addChild(new TruncatedText(line, 0, 0));
+      const addPreview = (prefix: string, task: string) => {
+        const prefixWidth = visibleWidth(prefix);
+        const preview = task.replace(/\s+/g, ' ').trim();
+        container.addChild({
+          invalidate() {},
+          render(width) {
+            if (width <= prefixWidth) {
+              return [stripVTControlCharacters(truncateToWidth(prefix, width))];
+            }
+            const text = stripVTControlCharacters(truncateToWidth(preview, width - prefixWidth));
+            return [prefix + theme.fg('dim', text)];
+          },
+        });
+      };
       if (args.chain && args.chain.length > 0) {
-        lines.push(
+        addLine(
           theme.fg('toolTitle', theme.bold('subagent ')) +
             theme.fg('accent', `chain (${args.chain.length} steps)`),
         );
         for (let i = 0; i < Math.min(args.chain.length, 3); i++) {
           const step = args.chain[i]!;
-          const cleanTask = preview(step.task.replace(/\{previous\}/g, ''));
-          lines.push('  ' + theme.fg('muted', `${i + 1}.`) + theme.fg('dim', ` ${cleanTask}`));
+          addPreview(
+            `  ${theme.fg('muted', `${i + 1}.`)} `,
+            step.task.replace(/\{previous\}/g, ''),
+          );
         }
         if (args.chain.length > 3)
-          lines.push(`  ${theme.fg('muted', `... +${args.chain.length - 3} more`)}`);
+          addLine(`  ${theme.fg('muted', `... +${args.chain.length - 3} more`)}`);
       } else if (args.tasks && args.tasks.length > 0) {
-        lines.push(
+        addLine(
           theme.fg('toolTitle', theme.bold('subagent ')) +
             theme.fg('accent', `parallel (${args.tasks.length} tasks)`),
         );
         for (const t of args.tasks.slice(0, 3)) {
-          lines.push(`  ${theme.fg('dim', preview(t.task))}`);
+          addPreview('  ', t.task);
         }
         if (args.tasks.length > 3)
-          lines.push(`  ${theme.fg('muted', `... +${args.tasks.length - 3} more`)}`);
+          addLine(`  ${theme.fg('muted', `... +${args.tasks.length - 3} more`)}`);
       } else {
-        lines.push(theme.fg('toolTitle', theme.bold('subagent')));
-        lines.push(`  ${theme.fg('dim', args.task ? preview(args.task) : '...')}`);
+        addLine(theme.fg('toolTitle', theme.bold('subagent')));
+        addPreview('  ', args.task || '...');
       }
-      const container = new Container();
-      for (const line of lines) container.addChild(new TruncatedText(line, 0, 0));
       return container;
     },
 

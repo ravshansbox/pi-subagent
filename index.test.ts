@@ -219,6 +219,23 @@ for (const [mode, args] of [
   });
 }
 
+test('user starting parallel subagents sees dim ellipses on the tool background', () => {
+  const theme = {
+    ...plainTheme,
+    fg: (colour: string, text: string) => (colour === 'dim' ? `\x1b[90m${text}\x1b[39m` : text),
+  };
+  const [, ...previews] = getTool()
+    .renderCall({ tasks: [{ task: longTask }, { task: longTask }] }, theme)
+    .render(40);
+
+  assert.equal(previews.length, 2);
+  for (const preview of previews) {
+    const text = stripVTControlCharacters(preview);
+    assert.match(text, /^  review.*\.\.\.$/);
+    assert.equal(preview, `  ${theme.fg('dim', text.slice(2))}`);
+  }
+});
+
 const usedUsage = { input: 1200, output: 300, cacheRead: 1200, cacheWrite: 300, turns: 2 };
 
 function messagesWith(...paths: string[]) {

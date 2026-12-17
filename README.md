@@ -43,6 +43,8 @@ The main session reads this setting and passes it down to all nested subagents.
 
 Nested subagents cannot use `background`. A subagent's process exits when its turn ends, which would stop the job, and a late follow-up would replace its final reply.
 
+Task previews fit the terminal width. When a preview is shortened, the ellipsis uses the same dim styling as the preview text.
+
 ## Development
 
 ```bash
