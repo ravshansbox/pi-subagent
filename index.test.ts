@@ -165,7 +165,11 @@ function childEnvs(): { depth?: string; maxDepth?: string }[] {
 }
 
 async function waitFor(check: () => boolean) {
-  while (!check()) await new Promise((r) => setTimeout(r, 20));
+  const deadline = Date.now() + 5000;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error('Timed out waiting for condition');
+    await new Promise((r) => setTimeout(r, 20));
+  }
 }
 
 const plainTheme = { fg: (_color: string, text: string) => text, bold: (text: string) => text };
@@ -1012,6 +1016,29 @@ test('delivers a failed background subagent as failed', async () => {
   await tool.execute('1', { task: 'crash', background: true }, undefined, undefined, ctx);
   await waitFor(() => sent.length === 1);
   assert.match(sent[0]!.message.content, /^Background subagent job 1 failed:\n\nAgent failed/);
+});
+
+test('user starting a background subagent that fails unexpectedly sees the status cleared and a failed follow-up', async () => {
+  const { tool, sent } = loadExtension();
+  const statuses: (string | undefined)[] = [];
+  const uiCtx = {
+    ...ctx,
+    hasUI: true,
+    ui: { setStatus: (_key: string, text: string | undefined) => statuses.push(text) },
+    isProjectTrusted: () => {
+      throw new Error('cannot read project trust');
+    },
+  };
+  await tool.execute('1', { task: 'one', background: true }, undefined, undefined, uiCtx);
+  await waitFor(() => sent.length === 1);
+  assert.deepEqual(sent[0]!.options, { triggerTurn: true, deliverAs: 'followUp' });
+  assert.equal(sent[0]!.message.customType, 'subagent-result');
+  assert.equal(sent[0]!.message.display, true);
+  assert.equal(
+    sent[0]!.message.content,
+    'Background subagent job 1 failed:\n\ncannot read project trust',
+  );
+  assert.deepEqual(statuses, ['1 subagent', undefined]);
 });
 
 test('runs parallel tasks in the background', async () => {

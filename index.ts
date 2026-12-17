@@ -939,7 +939,18 @@ export default function (pi: ExtensionAPI) {
             { triggerTurn: true, deliverAs: 'followUp' },
           );
         },
-        () => backgroundJobs.delete(jobId),
+        (error: unknown) => {
+          if (!backgroundJobs.delete(jobId)) return;
+          updateStatus(ctx);
+          pi.sendMessage(
+            {
+              customType: 'subagent-result',
+              content: `Background subagent job ${jobId} failed:\n\n${error instanceof Error ? error.message : String(error)}`,
+              display: true,
+            },
+            { triggerTurn: true, deliverAs: 'followUp' },
+          );
+        },
       );
 
       return {
