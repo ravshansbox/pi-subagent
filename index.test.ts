@@ -619,6 +619,21 @@ test('a chain stops at a step cut off by the output token limit', async () => {
   assert.equal(childCalls().length, 1);
 });
 
+test('a chain that fails at step 2 stops, reports the step and skips later steps', async () => {
+  const result = await getTool().execute(
+    '1',
+    { chain: [{ task: 'one' }, { task: 'exit-fail' }, { task: 'three' }] },
+    undefined,
+    undefined,
+    ctx,
+  );
+  assert.equal(result.isError, true);
+  assert.match(result.content[0]?.text ?? '', /^Chain stopped at step 2: /);
+  const calls = childCalls();
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every((call) => !call.task.includes('three')));
+});
+
 test('delivers a background subagent cut off by the output token limit as failed', async () => {
   const { tool, sent } = loadExtension();
   await tool.execute('1', { task: 'stop-length', background: true }, undefined, undefined, ctx);
@@ -952,6 +967,35 @@ test('kills a subagent that ignores SIGTERM after abort', { timeout: 10000 }, as
   await waitFor(() => fs.existsSync(argsFile));
   controller.abort();
   await assert.rejects(run, /aborted/);
+});
+
+test('user aborting a parallel batch rejects it', async () => {
+  const controller = new AbortController();
+  const run = getTool().execute(
+    '1',
+    { tasks: [{ task: 'hang' }, { task: 'one' }] },
+    controller.signal,
+    undefined,
+    ctx,
+  );
+  await waitFor(() => fs.existsSync(pidFile));
+  controller.abort();
+  await assert.rejects(run, /aborted/);
+});
+
+test('user aborting a chain rejects it and does not start later steps', async () => {
+  const controller = new AbortController();
+  const run = getTool().execute(
+    '1',
+    { chain: [{ task: 'hang' }, { task: 'two' }] },
+    controller.signal,
+    undefined,
+    ctx,
+  );
+  await waitFor(() => fs.existsSync(pidFile));
+  controller.abort();
+  await assert.rejects(run, /aborted/);
+  assert.equal(childCalls().length, 1);
 });
 
 test('does not offer agent selection', () => {
