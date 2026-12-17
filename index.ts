@@ -1,8 +1,9 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { stripVTControlCharacters } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
+import { promisify, stripVTControlCharacters } from 'node:util';
 import type { AgentToolResult, ThinkingLevel } from '@earendil-works/pi-agent-core';
 import { getSupportedThinkingLevels, type Message } from '@earendil-works/pi-ai';
 import {
@@ -31,6 +32,9 @@ const MAX_OUTPUT_BYTES_LIMIT = 1024 * 1024;
 const STDERR_CAP = 50 * 1024;
 const DEFAULT_MAX_DEPTH = 2;
 const SHUTDOWN_GRACE_MS = 5000;
+const BASH_GROUP_POLL_MS = 50;
+const EXITED_BASH_GROUP_POLL_MS = 1000;
+const execFileAsync = promisify(execFile);
 
 function formatTokens(count: number): string {
   if (count < 1000) return count.toString();
@@ -581,26 +585,45 @@ const BackgroundBashParams = Type.Object({
 
 interface BackgroundBashJob {
   child: ChildProcess;
-  closeLog: () => void;
   exited: Promise<void>;
-  killTimer: NodeJS.Timeout | undefined;
 }
 
-function stopBackgroundBashJob(job: BackgroundBashJob): void {
-  const pid = job.child.pid;
-  if (pid === undefined) return;
+function signalBashGroup(pid: number, signal: NodeJS.Signals | 0): boolean {
   try {
-    process.kill(-pid, 'SIGTERM');
+    return process.kill(-pid, signal);
   } catch {
-    return;
+    return false;
   }
-  job.killTimer = setTimeout(() => {
-    try {
-      process.kill(-pid, 'SIGKILL');
-    } catch {
-      return;
+}
+
+async function hasLiveBashGroupMembers(pid: number): Promise<boolean | undefined> {
+  if (!signalBashGroup(pid, 0)) return false;
+  try {
+    const { stdout } = await execFileAsync('ps', ['-A', '-o', 'pgid=', '-o', 'stat=']);
+    return stdout.split('\n').some((line) => {
+      const [group, state] = line.trim().split(/\s+/);
+      return Number(group) === pid && state !== undefined && !state.startsWith('Z');
+    });
+  } catch {
+    return undefined;
+  }
+}
+
+async function stopBackgroundBashJob(job: BackgroundBashJob): Promise<void> {
+  const pid = job.child.pid;
+  if (pid === undefined || !signalBashGroup(pid, 'SIGTERM')) return;
+
+  const deadline = performance.now() + SHUTDOWN_GRACE_MS;
+  let forced = false;
+  while (true) {
+    const hasLiveMembers = await hasLiveBashGroupMembers(pid);
+    if (hasLiveMembers === false || (forced && hasLiveMembers === undefined)) return;
+    if (!forced && performance.now() >= deadline) {
+      if (!signalBashGroup(pid, 'SIGKILL')) return;
+      forced = true;
     }
-  }, SHUTDOWN_GRACE_MS);
+    await delay(BASH_GROUP_POLL_MS);
+  }
 }
 
 type SubagentResult = AgentToolResult<SubagentDetails> & { isError?: boolean };
@@ -916,6 +939,16 @@ export default function (pi: ExtensionAPI) {
   const backgroundBashJobs = new Map<number, BackgroundBashJob>();
   let nextJobId = 1;
 
+  const forgetStoppedBashGroup = async (jobId: number, pid: number) => {
+    while (backgroundBashJobs.has(jobId)) {
+      if ((await hasLiveBashGroupMembers(pid)) === false) {
+        backgroundBashJobs.delete(jobId);
+        return;
+      }
+      await delay(EXITED_BASH_GROUP_POLL_MS, undefined, { ref: false });
+    }
+  };
+
   const updateStatus = (ctx: ExtensionContext) => {
     if (!ctx.hasUI) return;
     const count = backgroundJobs.size;
@@ -931,10 +964,9 @@ export default function (pi: ExtensionAPI) {
     for (const job of jobs) job.controller.abort();
     const bashJobs = [...backgroundBashJobs.values()];
     backgroundBashJobs.clear();
-    for (const job of bashJobs) stopBackgroundBashJob(job);
     await Promise.allSettled([
       ...jobs.map((job) => job.done),
-      ...bashJobs.map((job) => job.exited),
+      ...bashJobs.flatMap((job) => [stopBackgroundBashJob(job), job.exited]),
     ]);
   });
 
@@ -1002,8 +1034,7 @@ export default function (pi: ExtensionAPI) {
         const exited = new Promise<void>((resolve) => {
           resolveExited = resolve;
         });
-        const job: BackgroundBashJob = { child, closeLog, exited, killTimer: undefined };
-        backgroundBashJobs.set(jobId, job);
+        backgroundBashJobs.set(jobId, { child, exited });
         child.once('spawn', () => {
           launched = true;
           resolveLaunched(true);
@@ -1014,11 +1045,11 @@ export default function (pi: ExtensionAPI) {
           resolveExited();
         });
         child.once('exit', (code: number | null, signal: NodeJS.Signals | null) => {
-          clearTimeout(job.killTimer);
           closeLog();
           resolveExited();
           if (!launched) return;
-          if (!backgroundBashJobs.delete(jobId)) return;
+          if (!backgroundBashJobs.has(jobId)) return;
+          if (child.pid !== undefined) void forgetStoppedBashGroup(jobId, child.pid);
           pi.sendMessage(
             {
               customType: 'background-bash-result',

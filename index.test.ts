@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -1348,7 +1349,16 @@ test('user starting a background command that cannot be launched sees the failur
   assert.equal(sent.length, 0);
 });
 
-test('stops background commands and their child processes when the session shuts down', async () => {
+function isProcessRunning(pid: number): boolean {
+  const { stdout, error } = spawnSync('ps', ['-p', String(pid), '-o', 'stat='], {
+    encoding: 'utf8',
+  });
+  if (error) throw error;
+  const state = stdout.trim();
+  return state !== '' && !state.startsWith('Z');
+}
+
+test('user shutting down the session stops an ordinary background command promptly and gets no completion notice', async () => {
   const { bashTool, sent, handlers } = loadExtensionWithBash();
   const childPidFile = path.join(binDir, 'bash-child-pid');
   fs.rmSync(childPidFile, { force: true });
@@ -1361,18 +1371,62 @@ test('stops background commands and their child processes when the session shuts
   );
   await waitFor(() => fs.existsSync(childPidFile));
   const childPid = Number(fs.readFileSync(childPidFile, 'utf8'));
-  assert.doesNotThrow(() => process.kill(childPid, 0));
+  assert.ok(isProcessRunning(childPid));
+  const startedAt = performance.now();
   for (const handler of handlers['session_shutdown'] ?? []) await handler();
-  await waitFor(() => {
-    try {
-      process.kill(childPid, 0);
-      return false;
-    } catch {
-      return true;
-    }
-  });
+  assert.ok(performance.now() - startedAt < 4000, 'shutdown waited for the grace period');
+  assert.equal(isProcessRunning(childPid), false);
   assert.equal(sent.length, 0);
 });
+
+for (const bashExitsBeforeShutdown of [false, true]) {
+  const exitTiming = bashExitsBeforeShutdown ? 'before' : 'during';
+  test(
+    `user shutting down the session waits for a SIGTERM-ignoring descendant when Bash exits ${exitTiming} shutdown`,
+    { timeout: 10000 },
+    async (testContext) => {
+      const { bashTool, sent, handlers } = loadExtensionWithBash();
+      const result = await bashTool.execute(
+        '1',
+        {
+          command: `node -e 'process.on("SIGTERM", () => {}); console.log(process.pid); setInterval(() => {}, 1000)' &${bashExitsBeforeShutdown ? '' : ' wait'}`,
+        },
+        undefined,
+        undefined,
+        ctx,
+      );
+      const { pid, logPath } = parseBackgroundBashStart(result);
+      testContext.after(() => {
+        try {
+          process.kill(-pid, 'SIGKILL');
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+        }
+      });
+      const readLog = () => fs.readFileSync(logPath, 'utf8');
+      await waitFor(() => /^\d+\n/.test(readLog()));
+      const childPid = Number(readLog().trim());
+      if (bashExitsBeforeShutdown) {
+        await waitFor(() => sent.length === 1);
+        assert.match(sent[0]!.message.content, /exited with code 0\./);
+      }
+
+      const shutdown = Promise.all(
+        (handlers['session_shutdown'] ?? []).map((handler) => handler()),
+      );
+      await waitFor(() => !isProcessRunning(pid));
+      assert.ok(isProcessRunning(childPid), 'descendant stopped before Bash exited');
+      await shutdown;
+
+      assert.equal(
+        isProcessRunning(childPid),
+        false,
+        'descendant was still running after shutdown',
+      );
+      assert.equal(sent.length, bashExitsBeforeShutdown ? 1 : 0);
+    },
+  );
+}
 
 test('passes depth 1 and the default max depth of 2 to a subagent', async () => {
   await loadExtension().tool.execute('1', { task: 'one' }, undefined, undefined, ctx);

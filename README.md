@@ -45,7 +45,7 @@ The main session reads this setting and passes it down to all nested subagents.
 
 Nested subagents cannot use `background`. A subagent's process exits when its turn ends, which would stop the job, and a late follow-up would replace its final reply.
 
-- `background_bash` tool for the model: starts a long-running Bash command in the session working directory and returns at once with its pid and a log path. Standard output and standard error are appended to the log while the command runs and after it exits. When the command finishes, a notice with its exit code, or its terminating signal, is shown without starting a model turn. If the command cannot be launched, the tool reports the failure instead of a pid. Session shutdown stops running commands and their child processes. The tool is not offered to nested subagents, for the same reason as `background` above.
+- `background_bash` tool for the model: starts a long-running Bash command in the session working directory and returns at once with its pid and a log path. Standard output and standard error are appended to the log while the command runs and after it exits. When the command finishes, a notice with its exit code, or its terminating signal, is shown without starting a model turn. If the command cannot be launched, the tool reports the failure instead of a pid. Session shutdown waits for commands and their child processes to stop, even if Bash has already exited. It forces any that ignore `SIGTERM` to stop after a grace period and shows no completion notices during shutdown. The tool is not offered to nested subagents, for the same reason as `background` above.
 
 Task previews fit the terminal width. When a preview is shortened, the ellipsis uses the same dim styling as the preview text.
 
