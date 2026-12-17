@@ -303,6 +303,28 @@ test('passes the parent provider, model and thinking level to chained subagents'
   for (const args of calls) assertInherits(args);
 });
 
+test('denying project trust in the parent makes a same-cwd subagent skip project resources', async () => {
+  const untrustedCtx = { ...ctx, isProjectTrusted: () => false };
+  await getTool().execute('1', { task: 'find bugs' }, undefined, undefined, untrustedCtx);
+  const args = childArgs()[0]!;
+  assert.ok(args.includes('--no-approve'));
+  assert.ok(!args.includes('--approve'));
+});
+
+test('granting project trust in the parent lets a same-cwd subagent load project resources', async () => {
+  await getTool().execute('1', { task: 'find bugs' }, undefined, undefined, ctx);
+  const args = childArgs()[0]!;
+  assert.ok(args.includes('--approve'));
+  assert.ok(!args.includes('--no-approve'));
+});
+
+test('a subagent in another cwd never receives the parent project trust decision', async () => {
+  await getTool().execute('1', { task: 'find bugs', cwd: os.tmpdir() }, undefined, undefined, ctx);
+  const args = childArgs()[0]!;
+  assert.ok(!args.includes('--approve'));
+  assert.ok(!args.includes('--no-approve'));
+});
+
 test('passes a per-subagent provider, model and thinking level to a single subagent', async () => {
   const result = await getTool().execute(
     '1',

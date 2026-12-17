@@ -23,6 +23,8 @@ Output returned to the model is limited to 50 KB per subagent, and so is `{previ
 
 Each subagent runs in a separate `pi` process with its own context window. It inherits the parent session's current provider, model and thinking level, passed as `--provider`, `--model` and `--thinking`. Override them with optional `provider`, `model` and `thinkingLevel` fields, either at the top level for all subagents in the call or per task or chain step. `provider` and `model` must be provided together.
 
+Subagents whose working directory matches the parent's receive the parent's project trust decision as `--approve` or `--no-approve`. Subagents in a different directory receive neither flag and resolve project trust themselves.
+
 Before choosing overrides, the model can call `subagent_options` to see the current defaults, available providers and models, and the thinking levels each model supports. Pass `{ provider }` to list models from just that provider.
 
 The collapsed result shows one line per subagent, with its status (`running`, `done` or `failed`) and usage, or the first line of its error. Press Ctrl+O to expand it.

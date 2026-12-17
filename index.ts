@@ -332,6 +332,7 @@ function applyOverride(
 interface SingleAgentOptions {
   defaultCwd: string;
   parent: ParentSettings;
+  projectTrusted: boolean;
   override?: SubagentOverride | undefined;
   modelRegistry?: ExtensionContext['modelRegistry'] | undefined;
   label: string;
@@ -346,6 +347,7 @@ interface SingleAgentOptions {
 async function runSingleAgent({
   defaultCwd,
   parent,
+  projectTrusted,
   override,
   modelRegistry,
   label,
@@ -357,11 +359,15 @@ async function runSingleAgent({
   makeDetails,
 }: SingleAgentOptions): Promise<SingleResult> {
   const settings = applyOverride(parent, override ?? {}, modelRegistry);
+  const effectiveCwd = cwd ?? defaultCwd;
   const args: string[] = ['--mode', 'json', '-p', '--no-session'];
   if (settings.provider && settings.model) {
     args.push('--provider', settings.provider, '--model', settings.model);
   }
   if (settings.thinkingLevel) args.push('--thinking', settings.thinkingLevel);
+  if (path.resolve(effectiveCwd) === path.resolve(defaultCwd)) {
+    args.push(projectTrusted ? '--approve' : '--no-approve');
+  }
   const model =
     settings.provider && settings.model ? `${settings.provider}/${settings.model}` : undefined;
 
@@ -394,7 +400,7 @@ async function runSingleAgent({
   const exitCode = await new Promise<number>((resolve) => {
     const invocation = getPiInvocation(args);
     const proc = spawn(invocation.command, invocation.args, {
-      cwd: cwd ?? defaultCwd,
+      cwd: effectiveCwd,
       env: {
         ...process.env,
         PI_SUBAGENT_DEPTH: String(settings.depth + 1),
@@ -558,6 +564,7 @@ const makeDetails =
 interface RunContext {
   defaultCwd: string;
   parent: ParentSettings;
+  projectTrusted: boolean;
   modelRegistry: ExtensionContext['modelRegistry'] | undefined;
   signal: AbortSignal | undefined;
   onUpdate: OnUpdateCallback | undefined;
@@ -566,7 +573,7 @@ interface RunContext {
 
 async function runChain(
   chain: SubagentItem[],
-  { defaultCwd, parent, modelRegistry, signal, onUpdate, limit }: RunContext,
+  { defaultCwd, parent, projectTrusted, modelRegistry, signal, onUpdate, limit }: RunContext,
 ): Promise<SubagentResult> {
   const results: SingleResult[] = [];
   let previousOutput = '';
@@ -591,6 +598,7 @@ async function runChain(
     const result = await runSingleAgent({
       defaultCwd,
       parent,
+      projectTrusted,
       override: step,
       modelRegistry,
       label: `step ${i + 1}`,
@@ -625,7 +633,7 @@ async function runChain(
 
 async function runParallel(
   tasks: SubagentItem[],
-  { defaultCwd, parent, modelRegistry, signal, onUpdate, limit }: RunContext,
+  { defaultCwd, parent, projectTrusted, modelRegistry, signal, onUpdate, limit }: RunContext,
 ): Promise<SubagentResult> {
   if (tasks.length > MAX_PARALLEL_TASKS)
     return {
@@ -668,6 +676,7 @@ async function runParallel(
     const result = await runSingleAgent({
       defaultCwd,
       parent,
+      projectTrusted,
       override: t,
       modelRegistry,
       label: `task ${index + 1}`,
@@ -709,11 +718,12 @@ async function runParallel(
 async function runSingle(
   task: string,
   cwd: string | undefined,
-  { defaultCwd, parent, signal, onUpdate, limit }: RunContext,
+  { defaultCwd, parent, projectTrusted, signal, onUpdate, limit }: RunContext,
 ): Promise<SubagentResult> {
   const result = await runSingleAgent({
     defaultCwd,
     parent,
+    projectTrusted,
     label: 'subagent',
     task,
     cwd,
@@ -754,6 +764,7 @@ async function runSubagent(
   const run: RunContext = {
     defaultCwd: ctx.cwd,
     parent: applyOverride(baseParent, params, ctx.modelRegistry),
+    projectTrusted: ctx.isProjectTrusted(),
     modelRegistry: ctx.modelRegistry,
     signal,
     onUpdate,
