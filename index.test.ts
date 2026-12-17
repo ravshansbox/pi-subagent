@@ -84,6 +84,8 @@ if (task.includes('exit-fail')) process.exitCode = 1;
   { mode: 0o755 },
 );
 process.env['PATH'] = `${binDir}${path.delimiter}${process.env['PATH']}`;
+delete process.env['PI_SUBAGENT_DEPTH'];
+delete process.env['PI_SUBAGENT_MAX_DEPTH'];
 process.argv[1] = path.join(binDir, 'missing');
 
 const ctx = {
@@ -947,7 +949,7 @@ test('shows a running chain step as running, not succeeded', async () => {
 test('kills a subagent that ignores SIGTERM after abort', { timeout: 10000 }, async () => {
   const controller = new AbortController();
   const run = getTool().execute('1', { task: 'ignore-term' }, controller.signal, undefined, ctx);
-  while (!fs.existsSync(argsFile)) await new Promise((r) => setTimeout(r, 20));
+  await waitFor(() => fs.existsSync(argsFile));
   controller.abort();
   await assert.rejects(run, /aborted/);
 });
