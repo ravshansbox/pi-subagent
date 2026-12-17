@@ -191,7 +191,12 @@ function getFinalOutput(messages: Message[]): string {
 }
 
 function isFailedResult(result: SingleResult): boolean {
-  return result.exitCode !== 0 || result.stopReason === 'error' || result.stopReason === 'aborted';
+  return (
+    result.exitCode !== 0 ||
+    result.stopReason === 'error' ||
+    result.stopReason === 'aborted' ||
+    result.stopReason === 'length'
+  );
 }
 
 function getResultOutput(result: SingleResult): string {
@@ -732,6 +737,7 @@ async function runParallel(
       },
     ],
     details: makeDetails('parallel')(results),
+    ...(results.length > 0 && successCount === 0 ? { isError: true } : {}),
   };
 }
 

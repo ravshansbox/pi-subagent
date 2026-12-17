@@ -68,7 +68,7 @@ const message = {
   usage: task.includes('cached')
     ? { input: 50, output: 1, cacheRead: 30, cacheWrite: 20, totalTokens: 101, cost: { total: 0 } }
     : { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { total: 0 } },
-  stopReason: 'stop',
+  stopReason: task.includes('stop-length') ? 'length' : 'stop',
 };
 const line = Buffer.from(JSON.stringify({ type: 'message_end', message }) + '\\n');
 if (task.includes('split-utf8')) {
@@ -590,6 +590,38 @@ test('reports why a subagent could not start', async () => {
   );
   assert.equal(result.isError, true);
   assert.match(result.content[0]?.text ?? '', /ENOENT/);
+});
+
+test('user running a parallel batch where every task fails sees an error', async () => {
+  const result = await getTool().execute(
+    '1',
+    { tasks: [{ task: 'exit-fail' }, { task: 'crash' }] },
+    undefined,
+    undefined,
+    ctx,
+  );
+  assert.equal(result.isError, true);
+  assert.match(result.content[0]?.text ?? '', /Parallel: 0\/2 succeeded/);
+});
+
+test('a chain stops at a step cut off by the output token limit', async () => {
+  const result = await getTool().execute(
+    '1',
+    { chain: [{ task: 'stop-length' }, { task: 'after {previous}' }] },
+    undefined,
+    undefined,
+    ctx,
+  );
+  assert.equal(result.isError, true);
+  assert.match(result.content[0]?.text ?? '', /^Chain stopped at step 1: /);
+  assert.equal(childCalls().length, 1);
+});
+
+test('delivers a background subagent cut off by the output token limit as failed', async () => {
+  const { tool, sent } = loadExtension();
+  await tool.execute('1', { task: 'stop-length', background: true }, undefined, undefined, ctx);
+  await waitFor(() => sent.length === 1);
+  assert.match(sent[0]!.message.content, /^Background subagent job 1 failed:\n\nAgent length: /);
 });
 
 test('labels a failed parallel task without its normal stop reason', async () => {
