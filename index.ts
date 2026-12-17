@@ -547,7 +547,10 @@ const ChainItem = Type.Object({
 const SubagentParams = Type.Object({
   task: Type.Optional(Type.String({ description: 'Task to delegate (for single mode)' })),
   tasks: Type.Optional(
-    Type.Array(TaskItem, { description: 'Array of {task} for parallel execution' }),
+    Type.Array(TaskItem, {
+      description: 'Array of {task} for parallel execution',
+      maxItems: MAX_PARALLEL_TASKS,
+    }),
   ),
   chain: Type.Optional(
     Type.Array(ChainItem, { description: 'Array of {task} for sequential execution' }),

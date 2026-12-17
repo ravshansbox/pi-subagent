@@ -698,6 +698,11 @@ test('limits the requested maximum output to 1 MB', () => {
   assert.equal(schema.maximum, 1048576);
 });
 
+test('caps the tasks schema at 8 parallel tasks', () => {
+  const schema = getTool().parameters.properties['tasks'] as { maxItems: number };
+  assert.equal(schema.maxItems, 8);
+});
+
 test('truncates previous output passed to the next chain step', async () => {
   await getTool().execute(
     '1',
