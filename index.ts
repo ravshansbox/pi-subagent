@@ -2,7 +2,9 @@ import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { Writable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import { promisify, stripVTControlCharacters } from 'node:util';
 import type { AgentToolResult, ThinkingLevel } from '@earendil-works/pi-agent-core';
 import { getSupportedThinkingLevels, type Message } from '@earendil-works/pi-ai';
@@ -11,6 +13,8 @@ import {
   type ExtensionContext,
   formatReadLineRange,
   getMarkdownTheme,
+  type ModelRuntime,
+  resolveCliModel,
   type ThemeColor,
 } from '@earendil-works/pi-coding-agent';
 import {
@@ -280,15 +284,27 @@ async function mapWithConcurrencyLimit<TIn, TOut>(
   return results;
 }
 
-function getPiInvocation(args: string[]): { command: string; args: string[] } {
-  const currentScript = process.argv[1];
-  const isBunVirtualScript = currentScript?.startsWith('/$bunfs/root/');
-  if (currentScript && !isBunVirtualScript && fs.existsSync(currentScript)) {
-    return { command: process.execPath, args: [currentScript, ...args] };
-  }
-
+function getPiInvocation(
+  args: string[],
+  hasRuntimeKey: boolean,
+): { command: string; args: string[] } {
   const execName = path.basename(process.execPath).toLowerCase();
   const isGenericRuntime = /^(node|bun)(\.exe)?$/.test(execName);
+  const currentScript = process.argv[1];
+  const isBunVirtualScript = currentScript?.startsWith('/$bunfs/root/');
+  const cli =
+    currentScript && !isBunVirtualScript && fs.existsSync(currentScript)
+      ? currentScript
+      : undefined;
+  if (hasRuntimeKey) {
+    return {
+      command: isGenericRuntime ? process.execPath : 'node',
+      args: [fileURLToPath(new URL('./run-pi.mjs', import.meta.url)), cli ?? '', ...args],
+    };
+  }
+
+  if (cli) return { command: process.execPath, args: [cli, ...args] };
+
   if (!isGenericRuntime) {
     return { command: process.execPath, args };
   }
@@ -427,10 +443,26 @@ async function runSingleAgent({
   };
 
   if (signal?.aborted) throw new Error('Subagent was aborted');
+  const credentialProvider =
+    settings.provider &&
+    settings.model &&
+    modelRegistry?.getAll &&
+    resolveCliModel({
+      cliProvider: settings.provider,
+      cliModel: settings.model,
+      inlineApiKey: true,
+      modelRuntime: { getModels: () => modelRegistry.getAll() } as unknown as ModelRuntime,
+    }).model?.provider;
+  const runtimeKey =
+    credentialProvider &&
+    modelRegistry?.getProviderAuthStatus?.(credentialProvider).source === 'runtime'
+      ? await modelRegistry.getApiKeyForProvider(credentialProvider)
+      : undefined;
+  if (signal?.aborted) throw new Error('Subagent was aborted');
   let wasAborted = false;
 
   const exitCode = await new Promise<number>((resolve) => {
-    const invocation = getPiInvocation(args);
+    const invocation = getPiInvocation(args, Boolean(runtimeKey));
     const proc = spawn(invocation.command, invocation.args, {
       cwd: effectiveCwd,
       env: {
@@ -439,8 +471,13 @@ async function runSingleAgent({
         PI_SUBAGENT_MAX_DEPTH: String(settings.maxDepth),
       },
       shell: false,
-      stdio: ['pipe', 'pipe', 'pipe'],
+      stdio: runtimeKey ? ['pipe', 'pipe', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe'],
     });
+    const keyPipe = proc.stdio[3];
+    if (keyPipe instanceof Writable) {
+      keyPipe.on('error', () => {});
+      keyPipe.end(runtimeKey);
+    }
     if (updateOnSpawn) proc.once('spawn', emitUpdate);
     proc.stdin.on('error', () => {});
     proc.stdin.end(`Task: ${task}`);
@@ -809,12 +846,13 @@ async function runParallel(
 async function runSingle(
   task: string,
   cwd: string | undefined,
-  { defaultCwd, parent, projectTrusted, signal, onUpdate, limit }: RunContext,
+  { defaultCwd, parent, projectTrusted, modelRegistry, signal, onUpdate, limit }: RunContext,
 ): Promise<SubagentResult> {
   const result = await runSingleAgent({
     defaultCwd,
     parent,
     projectTrusted,
+    modelRegistry,
     label: 'subagent',
     task,
     cwd,

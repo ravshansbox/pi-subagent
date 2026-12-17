@@ -23,6 +23,8 @@ Output returned to the model is limited to 50 KB per subagent, and so is `{previ
 
 Each subagent runs in a separate `pi` process with its own context window, and receives its task through stdin so large tasks and `{previous}` output are not limited by the OS argument size. It inherits the parent session's current provider, model and thinking level, passed as `--provider`, `--model` and `--thinking`. Override them with optional `provider`, `model` and `thinkingLevel` fields, either at the top level for all subagents in the call or per task or chain step. `provider` and `model` must be provided together.
 
+If you start Pi with `--api-key`, subagents using the same provider can use that key without saving it. Subagents using another provider use that provider’s own credentials. Provider names are matched case-insensitively. Use the npm installation of Pi to share inline keys with subagents.
+
 Subagents whose working directory matches the parent's receive the parent's project trust decision as `--approve` or `--no-approve`. Subagents in a different directory receive neither flag and resolve project trust themselves.
 
 Before choosing overrides, the model can call `subagent_options` to see the current defaults, available providers and models, and the thinking levels each model supports. Pass `{ provider }` to list models from just that provider.

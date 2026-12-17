@@ -45,7 +45,8 @@
     "typescript": "^7.0.2"
   },
   "files": [
-    "index.ts"
+    "index.ts",
+    "run-pi.mjs"
   ],
   "publishConfig": {
     "access": "public"
