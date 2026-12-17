@@ -128,6 +128,7 @@ function loadExtension(settings: Record<string, unknown> = {}) {
       (handlers[event] ??= []).push(handler);
     },
     getSettings: () => settings,
+    getActiveTools: () => ['read', 'bash', 'edit', 'write', 'subagent'],
   } as unknown as ExtensionAPI;
   extension(pi);
   const tool = tools.get('subagent');
@@ -282,7 +283,6 @@ function assertInherits(args: string[]) {
   const start = args.indexOf('--provider');
   assert.deepEqual(args.slice(start, start + inherited.length), inherited);
   assert.ok(!args.includes('--append-system-prompt'));
-  assert.ok(!args.includes('--tools'));
 }
 
 beforeEach(() => {

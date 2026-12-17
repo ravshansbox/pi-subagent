@@ -322,6 +322,7 @@ interface ParentSettings {
   contextWindow?: number | undefined;
   depth: number;
   maxDepth: number;
+  tools: string[];
 }
 
 interface SubagentOverride {
@@ -414,6 +415,7 @@ async function runSingleAgent({
     args.push('--provider', settings.provider, '--model', settings.model);
   }
   if (settings.thinkingLevel) args.push('--thinking', settings.thinkingLevel);
+  args.push('--tools', settings.tools.join(','));
   if (path.resolve(effectiveCwd) === path.resolve(defaultCwd)) {
     args.push(projectTrusted ? '--approve' : '--no-approve');
   }
@@ -879,7 +881,7 @@ async function runSubagent(
   signal: AbortSignal | undefined,
   onUpdate: OnUpdateCallback | undefined,
   ctx: ExtensionContext,
-  nesting: { depth: number; maxDepth: number },
+  nesting: { depth: number; maxDepth: number; tools: string[] },
   background = false,
 ): Promise<SubagentResult> {
   const maxOutputBytes = params.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
@@ -1171,7 +1173,7 @@ export default function (pi: ExtensionAPI) {
           details: { mode: 'single', results: [] },
           isError: true,
         };
-      const nesting = getNesting();
+      const nesting = { ...getNesting(), tools: pi.getActiveTools() };
       const canRunInBackground = depth === 0 && (ctx.mode === 'tui' || ctx.mode === 'rpc');
       if (!canRunInBackground || !params.background)
         return runSubagent(params, signal, onUpdate, ctx, nesting);
