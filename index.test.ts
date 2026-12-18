@@ -129,6 +129,8 @@ function loadExtension(settings: Record<string, unknown> = {}) {
     },
     getSettings: () => settings,
     getActiveTools: () => ['read', 'bash', 'edit', 'write', 'subagent'],
+    getAllTools: () =>
+      ['read', 'bash', 'edit', 'write', 'subagent'].map((name) => ({ name, exposure: 'direct' })),
   } as unknown as ExtensionAPI;
   extension(pi);
   const tool = tools.get('subagent');

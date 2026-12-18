@@ -12,8 +12,12 @@ import { promisify } from 'node:util';
 const run = promisify(execFile);
 const writeTools = ['bash', 'edit', 'write'];
 
-async function delegate(toolArgs: string[]): Promise<string[]> {
+async function delegate(
+  toolArgs: string[],
+  setup: (directory: string) => Promise<void> = async () => {},
+): Promise<{ active: string[]; reachable: string[] }> {
   const directory = await mkdtemp(join(tmpdir(), 'pi-subagent-tools-'));
+  await setup(directory);
   let requestCount = 0;
   const server = createServer((_request, response) => {
     requestCount++;
@@ -64,10 +68,15 @@ async function delegate(toolArgs: string[]): Promise<string[]> {
       join(directory, 'extensions', 'observe-child.ts'),
       `import { writeFileSync } from 'node:fs';
 export default function (pi) {
-  pi.on('before_agent_start', () => {
-    if (process.env.PI_SUBAGENT_DEPTH === '1') {
-      writeFileSync('child-tools.json', JSON.stringify(pi.getActiveTools()));
+  pi.on('before_agent_start', async () => {
+    const reachable = () => pi.getAllTools().filter((tool) => tool.exposure !== 'hidden').map((tool) => tool.name);
+    for (let attempt = 0; attempt < 50 && !reachable().some((name) => name.startsWith('mcp__')); attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
     }
+    writeFileSync(
+      \`tools-\${process.env.PI_SUBAGENT_DEPTH ?? '0'}.json\`,
+      JSON.stringify({ active: pi.getActiveTools(), reachable: reachable() }),
+    );
   });
 }`,
     );
@@ -103,7 +112,7 @@ export default function (pi) {
     );
     parent.child.stdin?.end();
     await parent;
-    return JSON.parse(await readFile(join(directory, 'child-tools.json'), 'utf8'));
+    return JSON.parse(await readFile(join(directory, 'tools-1.json'), 'utf8'));
   } finally {
     server.closeAllConnections();
     server.close();
@@ -112,7 +121,7 @@ export default function (pi) {
 }
 
 test('user who limits Pi to read-only tools gets a subagent without write tools', async () => {
-  const childTools = await delegate(['--tools', 'read,grep,find,ls,subagent']);
+  const { active: childTools } = await delegate(['--tools', 'read,grep,find,ls,subagent']);
   assert.deepEqual(
     childTools.filter((name) => writeTools.includes(name)),
     [],
@@ -120,9 +129,31 @@ test('user who limits Pi to read-only tools gets a subagent without write tools'
 });
 
 test('user with the default tools gets a subagent with bash, edit and write', async () => {
-  const childTools = await delegate([]);
+  const { active: childTools } = await delegate([]);
   assert.deepEqual(
     childTools.filter((name) => writeTools.includes(name)),
     writeTools,
   );
+});
+
+test('user with one direct MCP tool gets a subagent that can still reach the other MCP tools', async () => {
+  const { reachable } = await delegate([], async (directory) => {
+    await writeFile(
+      join(directory, 'mcp.json'),
+      JSON.stringify({
+        mcpServers: {
+          docs: {
+            command: process.execPath,
+            args: [fileURLToPath(new URL('./mcp-docs-server.mjs', import.meta.url))],
+            exposure: 'codemode',
+            toolExposure: { search: 'direct' },
+          },
+        },
+      }),
+    );
+  });
+  assert.deepEqual(reachable.filter((name) => name.startsWith('mcp__')).sort(), [
+    'mcp__docs__fetch',
+    'mcp__docs__search',
+  ]);
 });

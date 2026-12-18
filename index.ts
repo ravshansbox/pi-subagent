@@ -1173,7 +1173,17 @@ export default function (pi: ExtensionAPI) {
           details: { mode: 'single', results: [] },
           isError: true,
         };
-      const nesting = { ...getNesting(), tools: pi.getActiveTools() };
+      const activeTools = pi.getActiveTools();
+      const tools = pi
+        .getAllTools()
+        .filter(
+          (tool) =>
+            activeTools.includes(tool.name) ||
+            tool.exposure === 'codemode' ||
+            tool.exposure === 'deferred',
+        )
+        .map((tool) => tool.name);
+      const nesting = { ...getNesting(), tools };
       const canRunInBackground = depth === 0 && (ctx.mode === 'tui' || ctx.mode === 'rpc');
       if (!canRunInBackground || !params.background)
         return runSubagent(params, signal, onUpdate, ctx, nesting);
