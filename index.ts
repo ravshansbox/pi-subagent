@@ -14,6 +14,7 @@ import {
   formatReadLineRange,
   getMarkdownTheme,
   type ModelRuntime,
+  parseArgs,
   resolveCliModel,
   type ThemeColor,
 } from '@earendil-works/pi-coding-agent';
@@ -323,6 +324,7 @@ interface ParentSettings {
   depth: number;
   maxDepth: number;
   tools: string[];
+  extensions: string[];
 }
 
 interface SubagentOverride {
@@ -421,6 +423,7 @@ async function runSingleAgent({
     args.push('--provider', settings.provider, '--model', settings.model);
   }
   if (settings.thinkingLevel) args.push('--thinking', settings.thinkingLevel);
+  for (const extension of settings.extensions) args.push('-e', extension);
   args.push('--tools', settings.tools.join(','));
   if (!settings.tools.some((tool) => tool.startsWith('mcp__'))) args.push('--no-mcp');
   if (path.resolve(effectiveCwd) === path.resolve(defaultCwd)) {
@@ -888,7 +891,12 @@ async function runSubagent(
   signal: AbortSignal | undefined,
   onUpdate: OnUpdateCallback | undefined,
   ctx: ExtensionContext,
-  nesting: { depth: number; maxDepth: number; tools: string[] },
+  nesting: {
+    depth: number;
+    maxDepth: number;
+    tools: string[];
+    extensions: string[];
+  },
   background = false,
 ): Promise<SubagentResult> {
   const maxOutputBytes = params.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
@@ -957,6 +965,11 @@ function isValidMaxDepth(value: unknown): value is number {
 }
 
 export default function (pi: ExtensionAPI) {
+  const extensions = (parseArgs(process.argv.slice(2)).extensions ?? []).map((source) =>
+    /^(?:(?:npm|git|github|https?|ssh|builtin):|file:\/\/)/.test(source.trim())
+      ? source
+      : path.resolve(expandHome(source)),
+  );
   const depth = Number(process.env['PI_SUBAGENT_DEPTH']) || 0;
   const inheritedMaxDepthText = process.env['PI_SUBAGENT_MAX_DEPTH'];
   const inheritedMaxDepth =
@@ -1181,8 +1194,8 @@ export default function (pi: ExtensionAPI) {
           isError: true,
         };
       const activeTools = pi.getActiveTools();
-      const tools = pi
-        .getAllTools()
+      const allTools = pi.getAllTools();
+      const tools = allTools
         .filter(
           (tool) =>
             activeTools.includes(tool.name) ||
@@ -1190,7 +1203,7 @@ export default function (pi: ExtensionAPI) {
             tool.exposure === 'deferred',
         )
         .map((tool) => tool.name);
-      const nesting = { ...getNesting(), tools };
+      const nesting = { ...getNesting(), tools, extensions };
       const canRunInBackground = depth === 0 && (ctx.mode === 'tui' || ctx.mode === 'rpc');
       if (!canRunInBackground || !params.background)
         return runSubagent(params, signal, onUpdate, ctx, nesting);

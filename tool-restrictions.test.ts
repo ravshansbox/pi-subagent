@@ -15,6 +15,8 @@ const writeTools = ['bash', 'edit', 'write'];
 async function delegate(
   toolArgs: string[],
   setup: (directory: string) => Promise<void> = async () => {},
+  subagentCwd = '.',
+  providerSource: 'models.json' | 'provider.ts' = 'models.json',
 ): Promise<{ active: string[]; reachable: string[] }> {
   const directory = await mkdtemp(join(tmpdir(), 'pi-subagent-tools-'));
   await setup(directory);
@@ -30,7 +32,13 @@ async function delegate(
               index: 0,
               id: 'call_delegate',
               type: 'function',
-              function: { name: 'subagent', arguments: JSON.stringify({ task: 'Look around' }) },
+              function: {
+                name: 'subagent',
+                arguments: JSON.stringify({
+                  task: 'Look around',
+                  cwd: subagentCwd,
+                }),
+              },
             },
           ],
         }
@@ -50,18 +58,27 @@ async function delegate(
     await once(server, 'listening');
     const address = server.address();
     assert.ok(address && typeof address !== 'string');
-    await writeFile(
-      join(directory, 'models.json'),
-      JSON.stringify({
-        providers: {
-          'test-provider': {
-            baseUrl: `http://127.0.0.1:${address.port}`,
-            api: 'openai-completions',
-            apiKey: 'test-key',
-            models: [{ id: 'test-model' }],
-          },
+    const provider = {
+      baseUrl: `http://127.0.0.1:${address.port}`,
+      api: 'openai-completions',
+      apiKey: 'test-key',
+      models: [
+        {
+          id: 'test-model',
+          name: 'Test Model',
+          reasoning: false,
+          input: ['text'],
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          contextWindow: 128000,
+          maxTokens: 8192,
         },
-      }),
+      ],
+    };
+    await writeFile(
+      join(directory, providerSource),
+      providerSource === 'provider.ts'
+        ? `export default (pi) => pi.registerProvider('test-provider', ${JSON.stringify(provider)});`
+        : JSON.stringify({ providers: { 'test-provider': provider } }),
     );
     await mkdir(join(directory, 'extensions'));
     await writeFile(
@@ -111,8 +128,17 @@ export default function (pi) {
       },
     );
     parent.child.stdin?.end();
-    await parent;
-    return JSON.parse(await readFile(join(directory, 'tools-1.json'), 'utf8'));
+    const { stdout } = await parent;
+    const delegation = stdout
+      .split('\n')
+      .map((line) => line && JSON.parse(line))
+      .find((event) => event?.type === 'tool_execution_end' && event.toolName === 'subagent');
+    assert.equal(
+      delegation?.result?.details?.results?.[0]?.exitCode,
+      0,
+      JSON.stringify(delegation?.result?.content),
+    );
+    return JSON.parse(await readFile(join(directory, subagentCwd, 'tools-1.json'), 'utf8'));
   } finally {
     server.closeAllConnections();
     server.close();
@@ -178,4 +204,69 @@ test('user who removes MCP tools from Pi gets a subagent without MCP tools', asy
     reachable.filter((name) => name.startsWith('mcp__')),
     [],
   );
+});
+
+const greetTool = `export default function (pi) {
+  pi.registerTool({
+    name: 'greet',
+    label: 'Greet',
+    description: 'Say hello',
+    parameters: { type: 'object', properties: {} },
+    async execute() {
+      return { content: [{ type: 'text', text: 'hello' }], details: undefined };
+    },
+  });
+}`;
+
+test('user who loads a tool extension with -e gets a subagent that can use that tool', async () => {
+  const { active: childTools } = await delegate(['-e', 'greet-tool.ts'], async (directory) => {
+    await writeFile(join(directory, 'greet-tool.ts'), greetTool);
+  });
+  assert.ok(childTools.includes('greet'), `child tools: ${childTools.join(', ')}`);
+});
+
+test('user who loads a tool extension with -e gets a subagent in another directory that can use that tool', async () => {
+  const { active: childTools } = await delegate(
+    ['-e', 'greet-tool.ts'],
+    async (directory) => {
+      await writeFile(join(directory, 'greet-tool.ts'), greetTool);
+      await mkdir(join(directory, 'elsewhere'));
+    },
+    'elsewhere',
+  );
+  assert.ok(childTools.includes('greet'), `child tools: ${childTools.join(', ')}`);
+});
+
+test(
+  'user who loads a relative file: extension gets its tool in a subagent in another directory',
+  { skip: process.platform === 'win32' },
+  async () => {
+    const { active: childTools } = await delegate(
+      ['-e', 'file:greet-tool.ts'],
+      async (directory) => {
+        await writeFile(join(directory, 'file:greet-tool.ts'), greetTool);
+        await mkdir(join(directory, 'elsewhere'));
+      },
+      'elsewhere',
+    );
+    assert.ok(childTools.includes('greet'), `child tools: ${childTools.join(', ')}`);
+  },
+);
+
+test('user who explicitly loads a project extension gets its tool in a subagent in another directory', async () => {
+  const { active: childTools } = await delegate(
+    ['--approve', '--extension', './.pi/extensions/greet-tool.ts'],
+    async (directory) => {
+      const extensionsDirectory = join(directory, '.pi', 'extensions');
+      await mkdir(extensionsDirectory, { recursive: true });
+      await writeFile(join(extensionsDirectory, 'greet-tool.ts'), greetTool);
+      await mkdir(join(directory, 'elsewhere'));
+    },
+    'elsewhere',
+  );
+  assert.ok(childTools.includes('greet'), `child tools: ${childTools.join(', ')}`);
+});
+
+test('user who loads a provider-only extension with -e gets a reply from a subagent using that provider', async () => {
+  await delegate(['-e', './provider.ts'], undefined, '.', 'provider.ts');
 });
