@@ -352,6 +352,18 @@ test('a subagent with a relative cwd resolves it against the session directory',
   assert.deepEqual(cwds, [fs.realpathSync(nestedDir)]);
 });
 
+test('user delegating with a cwd under ~ gets a subagent that runs in that home folder', async () => {
+  const result = await withEnv({ HOME: binDir }, () =>
+    getTool().execute('1', { task: 'find bugs', cwd: '~/nested' }, undefined, undefined, {
+      ...ctx,
+      cwd: os.tmpdir(),
+    }),
+  );
+  assert.equal(result.isError, undefined, result.content[0]?.text);
+  const cwds = fs.readFileSync(cwdFile, 'utf8').trim().split('\n');
+  assert.deepEqual(cwds, [fs.realpathSync(nestedDir)]);
+});
+
 test('a subagent in another cwd never receives the parent project trust decision', async () => {
   await getTool().execute('1', { task: 'find bugs', cwd: os.tmpdir() }, undefined, undefined, ctx);
   const args = childArgs()[0]!;

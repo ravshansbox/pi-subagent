@@ -393,6 +393,12 @@ interface SingleAgentOptions {
   makeDetails: (results: SingleResult[]) => SubagentDetails;
 }
 
+function expandHome(cwd: string): string {
+  if (cwd === '~') return os.homedir();
+  if (cwd.startsWith('~/')) return path.join(os.homedir(), cwd.slice(2));
+  return cwd;
+}
+
 async function runSingleAgent({
   defaultCwd,
   parent,
@@ -409,7 +415,7 @@ async function runSingleAgent({
   makeDetails,
 }: SingleAgentOptions): Promise<SingleResult> {
   const settings = applyOverride(parent, override ?? {}, modelRegistry);
-  const effectiveCwd = cwd === undefined ? defaultCwd : path.resolve(defaultCwd, cwd);
+  const effectiveCwd = cwd === undefined ? defaultCwd : path.resolve(defaultCwd, expandHome(cwd));
   const args: string[] = ['--mode', 'json', '-p', '--no-session'];
   if (settings.provider && settings.model) {
     args.push('--provider', settings.provider, '--model', settings.model);
