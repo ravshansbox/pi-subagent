@@ -416,6 +416,7 @@ async function runSingleAgent({
   }
   if (settings.thinkingLevel) args.push('--thinking', settings.thinkingLevel);
   args.push('--tools', settings.tools.join(','));
+  if (!settings.tools.some((tool) => tool.startsWith('mcp__'))) args.push('--no-mcp');
   if (path.resolve(effectiveCwd) === path.resolve(defaultCwd)) {
     args.push(projectTrusted ? '--approve' : '--no-approve');
   }
