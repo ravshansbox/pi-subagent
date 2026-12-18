@@ -138,6 +138,7 @@ export default function (pi) {
       0,
       JSON.stringify(delegation?.result?.content),
     );
+    assert.equal(delegation?.result?.content?.[0]?.text, 'Done');
     return JSON.parse(await readFile(join(directory, subagentCwd, 'tools-1.json'), 'utf8'));
   } finally {
     server.closeAllConnections();
@@ -269,4 +270,20 @@ test('user who explicitly loads a project extension gets its tool in a subagent 
 
 test('user who loads a provider-only extension with -e gets a reply from a subagent using that provider', async () => {
   await delegate(['-e', './provider.ts'], undefined, '.', 'provider.ts');
+});
+
+test('user disabling extension discovery gets a reply from a subagent without the disabled input hook', async () => {
+  await delegate(
+    ['--approve', '--no-extensions', '-e', './extensions/observe-child.ts'],
+    async (directory) => {
+      const extensionsDirectory = join(directory, '.pi', 'extensions');
+      await mkdir(extensionsDirectory, { recursive: true });
+      await writeFile(
+        join(extensionsDirectory, 'input-hook.ts'),
+        `export default function (pi) {
+  pi.on('input', () => ({ action: 'handled' }));
+}`,
+      );
+    },
+  );
 });

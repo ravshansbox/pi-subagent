@@ -324,7 +324,7 @@ interface ParentSettings {
   depth: number;
   maxDepth: number;
   tools: string[];
-  extensions: string[];
+  extensionArgs: string[];
 }
 
 interface SubagentOverride {
@@ -423,7 +423,7 @@ async function runSingleAgent({
     args.push('--provider', settings.provider, '--model', settings.model);
   }
   if (settings.thinkingLevel) args.push('--thinking', settings.thinkingLevel);
-  for (const extension of settings.extensions) args.push('-e', extension);
+  args.push(...settings.extensionArgs);
   args.push('--tools', settings.tools.join(','));
   if (!settings.tools.some((tool) => tool.startsWith('mcp__'))) args.push('--no-mcp');
   if (path.resolve(effectiveCwd) === path.resolve(defaultCwd)) {
@@ -895,7 +895,7 @@ async function runSubagent(
     depth: number;
     maxDepth: number;
     tools: string[];
-    extensions: string[];
+    extensionArgs: string[];
   },
   background = false,
 ): Promise<SubagentResult> {
@@ -965,11 +965,17 @@ function isValidMaxDepth(value: unknown): value is number {
 }
 
 export default function (pi: ExtensionAPI) {
-  const extensions = (parseArgs(process.argv.slice(2)).extensions ?? []).map((source) =>
-    /^(?:(?:npm|git|github|https?|ssh|builtin):|file:\/\/)/.test(source.trim())
-      ? source
-      : path.resolve(expandHome(source)),
-  );
+  const parentOptions = parseArgs(process.argv.slice(2));
+  const extensionArgs: string[] = [];
+  if (parentOptions.noExtensions) extensionArgs.push('--no-extensions');
+  for (const source of parentOptions.extensions ?? []) {
+    extensionArgs.push(
+      '-e',
+      /^(?:(?:npm|git|github|https?|ssh|builtin):|file:\/\/)/.test(source.trim())
+        ? source
+        : path.resolve(expandHome(source)),
+    );
+  }
   const depth = Number(process.env['PI_SUBAGENT_DEPTH']) || 0;
   const inheritedMaxDepthText = process.env['PI_SUBAGENT_MAX_DEPTH'];
   const inheritedMaxDepth =
@@ -1203,7 +1209,7 @@ export default function (pi: ExtensionAPI) {
             tool.exposure === 'deferred',
         )
         .map((tool) => tool.name);
-      const nesting = { ...getNesting(), tools, extensions };
+      const nesting = { ...getNesting(), tools, extensionArgs };
       const canRunInBackground = depth === 0 && (ctx.mode === 'tui' || ctx.mode === 'rpc');
       if (!canRunInBackground || !params.background)
         return runSubagent(params, signal, onUpdate, ctx, nesting);
