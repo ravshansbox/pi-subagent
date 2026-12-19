@@ -1625,6 +1625,63 @@ test('user reading the log path of a running background command sees its stdout 
   assert.ok(late.includes('out-late') && late.includes('err-late'));
 });
 
+test('user running a high-output background command sees a bounded log that records truncation while running and after exit', async () => {
+  const { bashTool, sent } = loadExtensionWithBash();
+  const release = path.join(binDir, 'release-high-output-bash');
+  fs.rmSync(release, { force: true });
+  const result = await bashTool.execute(
+    '1',
+    {
+      command: `node -e 'process.stdout.write("x".repeat(12 * 1024 * 1024))'; while [ ! -f ${JSON.stringify(release)} ]; do sleep 0.05; done`,
+    },
+    undefined,
+    undefined,
+    ctx,
+  );
+  const { logPath } = parseBackgroundBashStart(result);
+  const maxLogBytes = 10 * 1024 * 1024;
+  try {
+    await waitFor(() => fs.readFileSync(logPath, 'utf8').includes('output truncated'));
+    assert.equal(sent.length, 0);
+    assert.ok(fs.statSync(logPath).size <= maxLogBytes);
+    assert.ok(fs.readFileSync(logPath, 'utf8').includes('output truncated'));
+  } finally {
+    fs.writeFileSync(release, '');
+  }
+  await waitFor(() => sent.length === 1);
+  const finishedLog = fs.readFileSync(logPath, 'utf8');
+  assert.ok(fs.statSync(logPath).size <= maxLogBytes);
+  assert.ok(finishedLog.includes('output truncated'));
+  assert.ok(fs.existsSync(path.dirname(logPath)));
+});
+
+test('user getting a background command completion notice is not delayed by a detached descendant holding its output open', async (testContext) => {
+  const { bashTool, sent } = loadExtensionWithBash();
+  const result = await bashTool.execute(
+    '1',
+    {
+      command: `node -e 'const { spawn } = require("node:child_process"); const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "inherit" }); child.unref(); console.log(child.pid);'`,
+    },
+    undefined,
+    undefined,
+    ctx,
+  );
+  const { logPath } = parseBackgroundBashStart(result);
+  testContext.after(() => {
+    const pid = Number(fs.readFileSync(logPath, 'utf8').trim());
+    if (Number.isInteger(pid) && pid > 0) {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+      }
+    }
+  });
+  await waitFor(() => /^\d+\n/.test(fs.readFileSync(logPath, 'utf8')));
+  await waitFor(() => sent.length === 1);
+  assert.match(sent[0]!.message.content, /exited with code 0\./);
+});
+
 test('delivers a background command completion notice with its exit code without starting a model turn', async () => {
   const { bashTool, sent } = loadExtensionWithBash();
   await bashTool.execute('1', { command: 'exit 3' }, undefined, undefined, ctx);

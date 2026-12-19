@@ -2,7 +2,7 @@ import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { Writable } from 'node:stream';
+import { type Readable, Writable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify, stripVTControlCharacters } from 'node:util';
@@ -40,7 +40,10 @@ const STDERR_CAP = 50 * 1024;
 const DEFAULT_MAX_DEPTH = 2;
 const SHUTDOWN_GRACE_MS = 5000;
 const BASH_GROUP_POLL_MS = 50;
+const BASH_STREAM_CLOSE_GRACE_MS = 100;
 const EXITED_BASH_GROUP_POLL_MS = 1000;
+const MAX_BACKGROUND_BASH_LOG_BYTES = 10 * 1024 * 1024;
+const BACKGROUND_BASH_TRUNCATION_NOTICE = '\n[output truncated: log limit of 10 MiB reached]\n';
 const execFileAsync = promisify(execFile);
 
 function formatTokens(count: number): string {
@@ -1127,11 +1130,56 @@ export default function (pi: ExtensionAPI) {
           logClosed = true;
           fs.closeSync(logFd);
         };
+        const truncationNotice = Buffer.from(BACKGROUND_BASH_TRUNCATION_NOTICE);
+        const logWriteLimit = MAX_BACKGROUND_BASH_LOG_BYTES - truncationNotice.length;
+        let logBytesWritten = 0;
+        let logTruncated = false;
+        const writeLogBytes = (bytes: Buffer) => {
+          let offset = 0;
+          while (offset < bytes.length) {
+            offset += fs.writeSync(logFd, bytes, offset, bytes.length - offset);
+          }
+        };
+        const writeLog = (chunk: Buffer) => {
+          if (logClosed || logTruncated) return;
+          const remaining = logWriteLimit - logBytesWritten;
+          const bytesToWrite = Math.min(chunk.length, Math.max(remaining, 0));
+          if (bytesToWrite > 0) {
+            writeLogBytes(chunk.subarray(0, bytesToWrite));
+            logBytesWritten += bytesToWrite;
+          }
+          if (bytesToWrite < chunk.length) {
+            logTruncated = true;
+            writeLogBytes(truncationNotice);
+          }
+        };
         const child = spawn('bash', ['-c', params.command], {
           cwd: ctx.cwd,
-          stdio: ['ignore', logFd, logFd],
+          stdio: ['ignore', 'pipe', 'pipe'],
           detached: true,
         });
+        let childExited = false;
+        let openOutputStreams = 0;
+        let resolveOutputStreams = () => {};
+        const outputStreamsClosed = new Promise<void>((resolve) => {
+          resolveOutputStreams = resolve;
+        });
+        const maybeCloseLog = () => {
+          if (childExited && openOutputStreams === 0) closeLog();
+        };
+        const trackOutput = (stream: Readable | null) => {
+          if (!stream) return;
+          openOutputStreams++;
+          stream.on('data', writeLog);
+          stream.once('close', () => {
+            openOutputStreams--;
+            if (openOutputStreams === 0) resolveOutputStreams();
+            maybeCloseLog();
+          });
+        };
+        trackOutput(child.stdout);
+        trackOutput(child.stderr);
+        if (openOutputStreams === 0) resolveOutputStreams();
         let launched = false;
         let launchError: Error | undefined;
         let resolveLaunched!: (ok: boolean) => void;
@@ -1158,20 +1206,33 @@ export default function (pi: ExtensionAPI) {
           resolveExited();
         });
         child.once('exit', (code: number | null, exitSignal: NodeJS.Signals | null) => {
-          closeLog();
+          childExited = true;
+          maybeCloseLog();
           resolveExited();
           if (!launched) return;
           const summary = `Background command job ${jobId} (pid ${child.pid}) ${
             code !== null ? `exited with code ${code}` : `was terminated by signal ${exitSignal}`
           }. Output: ${logPath}`;
-          resolveFinished(summary);
-          if (!backgroundBashJobs.has(jobId)) return;
-          if (child.pid !== undefined) void forgetStoppedBashGroup(jobId, child.pid);
-          if (waitsForExit) return;
-          pi.sendMessage(
-            { customType: 'background-bash-result', content: summary, display: true },
-            { triggerTurn: false, deliverAs: 'followUp' },
-          );
+          const finish = async () => {
+            const hasLiveMembers =
+              child.pid !== undefined ? await hasLiveBashGroupMembers(child.pid) : false;
+            if (hasLiveMembers === false) {
+              await Promise.race([
+                outputStreamsClosed,
+                delay(BASH_STREAM_CLOSE_GRACE_MS, undefined, { ref: false }),
+              ]);
+              maybeCloseLog();
+            }
+            resolveFinished(summary);
+            if (!backgroundBashJobs.has(jobId)) return;
+            if (child.pid !== undefined) void forgetStoppedBashGroup(jobId, child.pid);
+            if (waitsForExit) return;
+            pi.sendMessage(
+              { customType: 'background-bash-result', content: summary, display: true },
+              { triggerTurn: false, deliverAs: 'followUp' },
+            );
+          };
+          void finish();
         });
 
         if (!(await launch)) {
