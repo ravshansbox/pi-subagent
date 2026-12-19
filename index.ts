@@ -30,6 +30,7 @@ import {
 import { type Static, Type } from 'typebox';
 
 const MAX_PARALLEL_TASKS = 8;
+const MAX_CHAIN_STEPS = 8;
 const MAX_CONCURRENCY = 4;
 const RUNNING_EXIT_CODE = -1;
 const QUEUED_EXIT_CODE = -2;
@@ -651,7 +652,10 @@ const SubagentParams = Type.Object({
     }),
   ),
   chain: Type.Optional(
-    Type.Array(ChainItem, { description: 'Array of {task} for sequential execution' }),
+    Type.Array(ChainItem, {
+      description: 'Array of {task} for sequential execution',
+      maxItems: MAX_CHAIN_STEPS,
+    }),
   ),
   cwd: Type.Optional(
     Type.String({ description: 'Working directory for the subagent process (single mode)' }),
@@ -749,6 +753,18 @@ async function runChain(
     limitPrevious,
   }: RunContext,
 ): Promise<SubagentResult> {
+  if (chain.length > MAX_CHAIN_STEPS)
+    return {
+      content: [
+        {
+          type: 'text',
+          text: `Too many chain steps (${chain.length}). Max is ${MAX_CHAIN_STEPS}.`,
+        },
+      ],
+      details: makeDetails('chain')([]),
+      isError: true,
+    };
+
   const results: SingleResult[] = [];
   let previousOutput = '';
   const chainDetails = makeDetails('chain', chain.length);

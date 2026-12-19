@@ -17,7 +17,7 @@ Pi loads the extension from `./index.ts`, adapted from pi's `examples/extensions
 - `subagent` tool for the model, with three modes:
   - single: `{ task }`
   - parallel: `{ tasks: [...] }`, up to 8 tasks, 4 at a time
-  - chain: `{ chain: [...] }`, where `{previous}` is replaced with the previous step's output
+  - chain: `{ chain: [...] }`, up to 8 steps, where `{previous}` is replaced with the previous step's output
 
 Output returned to the model is limited to 50 KB per subagent, and so is `{previous}`. The model can raise this with `maxOutputBytes`, up to 1 MB. Foreground calls keep the full output in the tool details. Background follow-ups do not carry tool details, so omitted text is discarded.
 

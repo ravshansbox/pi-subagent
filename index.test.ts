@@ -784,6 +784,19 @@ test('caps the tasks schema at 8 parallel tasks', () => {
   assert.equal(schema.maxItems, 8);
 });
 
+test('caps the chain schema at 8 steps', () => {
+  const schema = getTool().parameters.properties['chain'] as { maxItems: number };
+  assert.equal(schema.maxItems, 8);
+});
+
+test('rejects a nine-step chain before starting any subagent process', async () => {
+  const chain = Array.from({ length: 9 }, (_, index) => ({ task: `step ${index + 1}` }));
+  const result = await getTool().execute('1', { chain }, undefined, undefined, ctx);
+  assert.equal(result.isError, true);
+  assert.match(result.content[0]?.text ?? '', /Too many chain steps \(9\)\. Max is 8\./);
+  assert.equal(fs.existsSync(argsFile), false);
+});
+
 test('truncates previous output passed to the next chain step', async () => {
   await getTool().execute(
     '1',
