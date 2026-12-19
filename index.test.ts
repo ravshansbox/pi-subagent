@@ -10,6 +10,7 @@ import extension from './index.ts';
 
 type Tool = {
   name: string;
+  description: string;
   parameters: { properties: Record<string, unknown> };
   execute: (
     id: string,
@@ -155,8 +156,8 @@ function getTool(): Tool {
   return loadExtension().tool;
 }
 
-function getOptionsTool(): Tool {
-  const tool = loadExtension().tools.get('subagent_options');
+function getNamedTool(name: string): Tool {
+  const tool = loadExtension().tools.get(name);
   assert.ok(tool);
   return tool;
 }
@@ -1295,7 +1296,47 @@ test('does not offer agent selection', () => {
   ]);
 });
 
-test('lists current defaults, thinking levels and available models', async () => {
+test('model lists are offered at every subagent depth without subagent_options', () => {
+  const toolNames = (depth: string) =>
+    withEnv({ PI_SUBAGENT_DEPTH: depth }, () => [...loadExtension().tools.keys()]);
+  assert.equal(toolNames('0').includes('subagent_options'), false);
+  assert.equal(toolNames('1').includes('subagent_options'), false);
+  for (const name of ['list_providers', 'list_models', 'search_models']) {
+    assert.equal(toolNames('0').includes(name), true);
+    assert.equal(toolNames('1').includes(name), true);
+  }
+});
+
+test('the subagent tool no longer points the model at subagent_options', () => {
+  assert.doesNotMatch(getNamedTool('subagent').description, /subagent_options/);
+  assert.match(getNamedTool('subagent').description, /list_providers/);
+  assert.match(getNamedTool('subagent').description, /list_models/);
+  assert.match(getNamedTool('subagent').description, /search_models/);
+});
+
+test('list_providers says when no providers have available models', async () => {
+  const result = await getNamedTool('list_providers').execute('1', {}, undefined, undefined, {
+    ...ctx,
+    modelRegistry: { getAvailable: () => [] },
+  });
+  assert.equal(result.content[0]?.text, 'No providers with available models.');
+});
+
+test('list_providers lists each provider with available models once and sorted', async () => {
+  const result = await getNamedTool('list_providers').execute('1', {}, undefined, undefined, {
+    ...ctx,
+    modelRegistry: {
+      getAvailable: () => [
+        { provider: 'openai', id: 'plain', reasoning: false },
+        { provider: 'anthropic', id: 'claude-opus-5-5', reasoning: false },
+        { provider: 'anthropic', id: 'claude-sonnet-5-5', reasoning: false },
+      ],
+    },
+  });
+  assert.equal(result.content[0]?.text, ['anthropic', 'openai'].join('\n'));
+});
+
+test('list_models lists current defaults and the provider models with thinking levels', async () => {
   const modelRegistry = {
     getAvailable: () => [
       { provider: 'openai', id: 'plain', reasoning: false },
@@ -1307,10 +1348,13 @@ test('lists current defaults, thinking levels and available models', async () =>
       },
     ],
   };
-  const result = await getOptionsTool().execute('1', {}, undefined, undefined, {
-    ...ctx,
-    modelRegistry,
-  });
+  const result = await getNamedTool('list_models').execute(
+    '1',
+    { provider: 'anthropic' },
+    undefined,
+    undefined,
+    { ...ctx, modelRegistry },
+  );
   assert.deepEqual(
     result.content[0]?.text,
     [
@@ -1321,37 +1365,81 @@ test('lists current defaults, thinking levels and available models', async () =>
       '',
       'anthropic',
       '  claude-opus-5-5: off, minimal, low, medium, high, xhigh, max',
-      '',
-      'openai',
-      '  plain: off',
     ].join('\n'),
   );
 });
 
-test('filters available models to the requested provider', async () => {
+test('list_models says when a provider has no available models', async () => {
+  const modelRegistry = {
+    getAvailable: () => [{ provider: 'openai', id: 'plain', reasoning: false }],
+  };
+  for (const provider of ['unknown', 'openai']) {
+    const result = await getNamedTool('list_models').execute(
+      '1',
+      { provider },
+      undefined,
+      undefined,
+      {
+        ...ctx,
+        ...(provider === 'openai'
+          ? {
+              model: { provider: 'openai', id: 'plain', contextWindow: 100000 },
+              modelRegistry: { getAvailable: () => [] },
+            }
+          : { modelRegistry }),
+      },
+    );
+    assert.deepEqual(
+      result.content[0]?.text,
+      [
+        `Current provider: ${provider === 'openai' ? 'openai' : 'anthropic'}`,
+        `Current model: ${provider === 'openai' ? 'plain' : 'claude-opus-5-5'}`,
+        'Current thinking level: medium',
+        'Thinking levels: off, minimal, low, medium, high, xhigh, max',
+        '',
+        `No available models for provider ${provider}.`,
+      ].join('\n'),
+    );
+  }
+});
+
+test('search_models matches provider and model id keywords with repeated tokens counted', async () => {
   const modelRegistry = {
     getAvailable: () => [
-      { provider: 'openai', id: 'plain', reasoning: false },
       { provider: 'anthropic', id: 'claude-opus-5-5', reasoning: false },
+      { provider: 'anthropic', id: 'claude-opus-4-5', reasoning: false },
+      { provider: 'openai', id: 'sol-6-2', reasoning: false },
+      { provider: 'google', id: 'astra-6-3', reasoning: false },
+      { provider: 'anthropic', id: 'claude-sonnet-4', reasoning: true },
     ],
   };
-  const result = await getOptionsTool().execute('1', { provider: 'openai' }, undefined, undefined, {
-    ...ctx,
-    model: { provider: 'openai', id: 'plain', contextWindow: 100000 },
-    modelRegistry,
-  });
-  assert.deepEqual(
-    result.content[0]?.text,
+  const search = async (keywords: string) => {
+    const result = await getNamedTool('search_models').execute(
+      '1',
+      { keywords },
+      undefined,
+      undefined,
+      { ...ctx, modelRegistry },
+    );
+    return result.content[0]?.text;
+  };
+  assert.equal(await search('claude 5.5'), ['anthropic', '  claude-opus-5-5: off'].join('\n'));
+  assert.equal(await search('sol 6.2'), ['openai', '  sol-6-2: off'].join('\n'));
+  assert.equal(await search('astra 6.3'), ['google', '  astra-6-3: off'].join('\n'));
+  assert.equal(
+    await search('ANTHROPIC claude_sonnet'),
+    ['anthropic', '  claude-sonnet-4: off, minimal, low, medium, high'].join('\n'),
+  );
+  assert.equal(
+    await search('anthropic'),
     [
-      'Current provider: openai',
-      'Current model: plain',
-      'Current thinking level: medium',
-      'Thinking levels: off, minimal, low, medium, high, xhigh, max',
-      '',
-      'openai',
-      '  plain: off',
+      'anthropic',
+      '  claude-opus-4-5: off',
+      '  claude-opus-5-5: off',
+      '  claude-sonnet-4: off, minimal, low, medium, high',
     ].join('\n'),
   );
+  assert.equal(await search('claude 9.9'), 'No models match "claude 9.9".');
 });
 
 test('returns at once from a background subagent and delivers its result as a follow-up', async () => {

@@ -984,31 +984,79 @@ async function runSubagent(
 
 const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 
-const SubagentOptionsParams = Type.Object({
-  provider: Type.Optional(Type.String({ description: 'Only list models from this provider' })),
+const ListModelsParams = Type.Object({
+  provider: Type.String({ description: 'Provider whose models to list' }),
 });
 
-function listSubagentOptions(
-  params: Static<typeof SubagentOptionsParams>,
-  ctx: ExtensionContext,
+const SearchModelsParams = Type.Object({
+  keywords: Type.String({ description: 'Keywords to match against provider and model id' }),
+});
+
+function currentSettingsSummary(ctx: ExtensionContext): string[] {
+  return [
+    `Current provider: ${ctx.model?.provider ?? '(none)'}`,
+    `Current model: ${ctx.model?.id ?? '(none)'}`,
+    `Current thinking level: ${ctx.thinkingLevel ?? '(none)'}`,
+    `Thinking levels: ${THINKING_LEVELS.join(', ')}`,
+  ];
+}
+
+function formatModelsByProvider(
+  models: ReturnType<ExtensionContext['modelRegistry']['getAvailable']>,
 ): string {
-  const models = ctx.modelRegistry
-    .getAvailable()
-    .filter((model) => !params.provider || model.provider === params.provider);
   const byProvider = new Map<string, string[]>();
   for (const model of models) {
     const lines = byProvider.get(model.provider) ?? [];
     lines.push(`  ${model.id}: ${getSupportedThinkingLevels(model).join(', ')}`);
     byProvider.set(model.provider, lines);
   }
-  const providers = [...byProvider.keys()].sort();
-  return [
-    `Current provider: ${ctx.model?.provider ?? '(none)'}`,
-    `Current model: ${ctx.model?.id ?? '(none)'}`,
-    `Current thinking level: ${ctx.thinkingLevel ?? '(none)'}`,
-    `Thinking levels: ${THINKING_LEVELS.join(', ')}`,
-    ...providers.flatMap((provider) => ['', provider, ...byProvider.get(provider)!.sort()]),
-  ].join('\n');
+  return [...byProvider.keys()]
+    .sort()
+    .flatMap((provider) => ['', provider, ...byProvider.get(provider)!.sort()])
+    .join('\n');
+}
+
+function listProviders(ctx: ExtensionContext): string {
+  const providers = [
+    ...new Set(ctx.modelRegistry.getAvailable().map((model) => model.provider)),
+  ].sort();
+  return providers.length > 0 ? providers.join('\n') : 'No providers with available models.';
+}
+
+function listModels(params: Static<typeof ListModelsParams>, ctx: ExtensionContext): string {
+  const models = ctx.modelRegistry
+    .getAvailable()
+    .filter((model) => model.provider === params.provider);
+  if (models.length === 0) {
+    return [
+      ...currentSettingsSummary(ctx),
+      '',
+      `No available models for provider ${params.provider}.`,
+    ].join('\n');
+  }
+  return [...currentSettingsSummary(ctx), formatModelsByProvider(models)].join('\n');
+}
+
+function tokenise(text: string): string[] {
+  return text
+    .toLowerCase()
+    .split(/[\s._-]+/)
+    .filter((token) => token.length > 0);
+}
+
+function searchModels(params: Static<typeof SearchModelsParams>, ctx: ExtensionContext): string {
+  const keywords = tokenise(params.keywords);
+  const models = ctx.modelRegistry.getAvailable().filter((model) => {
+    const tokens = tokenise(`${model.provider} ${model.id}`);
+    return keywords.every((keyword) => {
+      const index = tokens.indexOf(keyword);
+      if (index === -1) return false;
+      tokens.splice(index, 1);
+      return true;
+    });
+  });
+  if (models.length === 0) return `No models match "${params.keywords}".`;
+  return formatModelsByProvider(models).slice(1);
 }
 
 function isValidMaxDepth(value: unknown): value is number {
@@ -1096,21 +1144,44 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.registerTool({
-    name: 'subagent_options',
-    label: 'Subagent options',
-    description:
-      'List the current provider, model and thinking level, and the available providers, models and thinking levels for subagents.',
-    parameters: SubagentOptionsParams,
+    name: 'list_providers',
+    label: 'List providers',
+    description: 'List providers that have at least one available model for subagents.',
+    parameters: Type.Object({}),
 
-    async execute(
-      _toolCallId,
-      params: Static<typeof SubagentOptionsParams>,
-      _signal,
-      _onUpdate,
-      ctx,
-    ) {
+    async execute(_toolCallId, _params, _signal, _onUpdate, ctx) {
       return {
-        content: [{ type: 'text', text: listSubagentOptions(params, ctx) }],
+        content: [{ type: 'text', text: listProviders(ctx) }],
+        details: undefined,
+      };
+    },
+  });
+
+  pi.registerTool({
+    name: 'list_models',
+    label: 'List models',
+    description:
+      'List a provider’s available models and their supported thinking levels, with the current provider, model and thinking level.',
+    parameters: ListModelsParams,
+
+    async execute(_toolCallId, params: Static<typeof ListModelsParams>, _signal, _onUpdate, ctx) {
+      return {
+        content: [{ type: 'text', text: listModels(params, ctx) }],
+        details: undefined,
+      };
+    },
+  });
+
+  pi.registerTool({
+    name: 'search_models',
+    label: 'Search models',
+    description:
+      'Search available subagent models by provider and model id keywords and list matches with supported thinking levels.',
+    parameters: SearchModelsParams,
+
+    async execute(_toolCallId, params: Static<typeof SearchModelsParams>, _signal, _onUpdate, ctx) {
+      return {
+        content: [{ type: 'text', text: searchModels(params, ctx) }],
         details: undefined,
       };
     },
@@ -1295,7 +1366,7 @@ export default function (pi: ExtensionAPI) {
       'Delegate tasks to subagents with isolated context.',
       'Modes: single (task), parallel (tasks array), chain (sequential with {previous} placeholder).',
       'Subagents inherit the parent provider, model and thinking level; override them per call or per task.',
-      'Call subagent_options to list available providers, models and thinking levels.',
+      'Call list_providers, list_models and search_models to find available providers, models and thinking levels.',
       'Set background to true to return at once and receive the result later as a follow-up message, except in one-shot modes (pi -p and pi --mode json), where the call waits and returns the result directly.',
     ].join(' '),
     parameters: depth > 0 ? Type.Omit(SubagentParams, ['background']) : SubagentParams,
