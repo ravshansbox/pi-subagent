@@ -475,16 +475,23 @@ async function runSingleAgent({
   };
 
   if (signal?.aborted) throw new Error('Subagent was aborted');
-  const credentialProvider =
-    settings.provider &&
-    settings.model &&
-    modelRegistry?.getAll &&
-    resolveCliModel({
-      cliProvider: settings.provider,
-      cliModel: settings.model,
-      inlineApiKey: true,
-      modelRuntime: { getModels: () => modelRegistry.getAll() } as unknown as ModelRuntime,
-    }).model?.provider;
+  let credentialProvider: string | undefined;
+  if (settings.provider && settings.model && modelRegistry?.getAll) {
+    try {
+      credentialProvider = resolveCliModel({
+        cliProvider: settings.provider,
+        cliModel: settings.model,
+        inlineApiKey: true,
+        modelRuntime: { getModels: () => modelRegistry.getAll() } as unknown as ModelRuntime,
+      }).model?.provider;
+    } catch (error) {
+      const cause = error instanceof Error ? error.message : String(error);
+      throw new Error(
+        `Could not resolve model ${settings.provider}/${settings.model} for subagent credentials: ${cause}`,
+        { cause: error },
+      );
+    }
+  }
   const runtimeKey =
     credentialProvider &&
     modelRegistry?.getProviderAuthStatus?.(credentialProvider).source === 'runtime'

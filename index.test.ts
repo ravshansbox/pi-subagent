@@ -572,6 +572,25 @@ test('rejects a provider without a model and starts no subagent', async () => {
   assert.equal(fs.existsSync(argsFile), false);
 });
 
+test('user running a subagent when model resolution fails sees a clear error naming the cause', async () => {
+  const modelRegistry = {
+    find: () => undefined,
+    getAll: () => {
+      throw new TypeError('model registry is unavailable');
+    },
+  };
+  await assert.rejects(
+    getTool().execute(
+      '1',
+      { task: 'one', provider: 'openai', model: 'gpt-5' },
+      undefined,
+      undefined,
+      { ...ctx, modelRegistry },
+    ),
+    /Could not resolve model openai\/gpt-5 for subagent credentials: model registry is unavailable/,
+  );
+});
+
 test('shows the overridden model context window and thinking level', async () => {
   const tool = getTool();
   const modelRegistry = {
