@@ -1326,7 +1326,7 @@ export default function (pi: ExtensionAPI) {
       updateStatus(ctx);
       done.then(
         (result) => {
-          backgroundJobs.delete(jobId);
+          if (!backgroundJobs.delete(jobId)) return;
           updateStatus(ctx);
           const output = result.content[0]?.type === 'text' ? result.content[0].text : '';
           pi.sendMessage(

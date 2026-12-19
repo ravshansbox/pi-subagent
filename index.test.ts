@@ -94,6 +94,9 @@ if (task.includes('split-utf8')) {
 } else {
   process.stdout.write(line);
 }
+if (task.includes('finishes-successfully')) {
+  process.stdout.write(JSON.stringify({ type: 'noop', marker: 'shutdown-race-marker' }));
+}
 const gate = task.match(/^Task: gated-(\\d+)$/)?.[1];
 if (gate) {
   const interval = setInterval(() => {
@@ -1374,6 +1377,33 @@ for (const mode of ['print', 'json'] as const) {
     assert.equal(result.content[0]?.text, 'done: Task: sum the invoice');
   });
 }
+
+test('user shutting down the session as a background subagent completes successfully sees no follow-up', async () => {
+  const { tool, sent, handlers } = loadExtension();
+  let shutdown: Promise<unknown> | undefined;
+  const originalParse = JSON.parse;
+  JSON.parse = ((text: string, reviver?: Parameters<typeof JSON.parse>[1]) => {
+    const value = reviver ? originalParse(text, reviver) : originalParse(text);
+    if (text.includes('shutdown-race-marker')) {
+      shutdown = Promise.all((handlers['session_shutdown'] ?? []).map((handler) => handler()));
+    }
+    return value;
+  }) as typeof JSON.parse;
+  try {
+    await tool.execute(
+      '1',
+      { task: 'finishes-successfully', background: true },
+      undefined,
+      undefined,
+      ctx,
+    );
+    await waitFor(() => shutdown !== undefined);
+    await shutdown;
+  } finally {
+    JSON.parse = originalParse;
+  }
+  assert.equal(sent.length, 0);
+});
 
 test('reports discarded truncated output in a background follow-up', async () => {
   const { tool, sent } = loadExtension();
