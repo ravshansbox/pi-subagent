@@ -12,7 +12,8 @@ try {
   const key = readFileSync(3, 'utf8');
   closeSync(3);
   await main(['--models', '', ...args, '--api-key', key]);
-} catch {
+} catch (error) {
   console.error('Could not start the subagent Pi session.');
+  console.error(error);
   process.exitCode = 1;
 }
