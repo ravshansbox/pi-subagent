@@ -48,6 +48,16 @@ if (task.includes('ignore-term')) {
   process.on('SIGTERM', () => {});
   setInterval(() => {}, 1000);
 }
+if (task.includes('hold-term')) {
+  process.on('SIGTERM', () => {
+    const wait = setInterval(() => {
+      if (fs.existsSync(${JSON.stringify(binDir)} + '/release-hold')) {
+        clearInterval(wait);
+        process.exit(0);
+      }
+    }, 20);
+  });
+}
 fs.appendFileSync(${JSON.stringify(argsFile)}, JSON.stringify({ args, task: stdinTask }) + '\\n');
 fs.appendFileSync(${JSON.stringify(cwdFile)}, process.cwd() + '\\n');
 fs.appendFileSync(
@@ -277,6 +287,22 @@ function childCalls(): { args: string[]; task: string }[] {
 
 function childArgs(): string[][] {
   return childCalls().map((call) => call.args);
+}
+
+function modelRegistryWithFailingKey(onBadKey: () => Promise<never>) {
+  const models = [
+    { provider: 'good', id: 'model' },
+    { provider: 'bad', id: 'model' },
+  ];
+  return {
+    find: () => undefined,
+    getAll: () => models,
+    getProviderAuthStatus: (provider: string) => ({
+      source: provider === 'bad' ? 'runtime' : 'memory',
+    }),
+    getApiKeyForProvider: (provider: string) =>
+      provider === 'bad' ? onBadKey() : Promise.resolve('key'),
+  };
 }
 
 const inherited = ['--provider', 'anthropic', '--model', 'claude-opus-5-5', '--thinking', 'medium'];
@@ -833,6 +859,55 @@ test('user running eight parallel tasks sees queued tasks start as slots open an
   assert.match((await batch).content[0]!.text, /^Parallel: 8\/8 succeeded/);
 });
 
+test('user running a parallel batch with a failing worker sees siblings stop and queued tasks never start', async () => {
+  const tool = getTool();
+  const modelRegistry = modelRegistryWithFailingKey(async () => {
+    await waitFor(() => fs.existsSync(argsFile) && childCalls().length === 3);
+    throw new Error('cannot read api key');
+  });
+  const tasks = [
+    { task: 'hang', provider: 'good', model: 'model' },
+    { task: 'gated-90', provider: 'good', model: 'model' },
+    { task: 'gated-91', provider: 'good', model: 'model' },
+    { task: 'fail', provider: 'bad', model: 'model' },
+    ...Array.from({ length: 4 }, (_, index) => ({
+      task: `queued ${index + 1}`,
+      provider: 'good',
+      model: 'model',
+    })),
+  ];
+  try {
+    const run = tool.execute('1', { tasks }, undefined, undefined, { ...ctx, modelRegistry });
+    await assert.rejects(run, /cannot read api key/);
+    const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+    let siblingAlive = true;
+    try {
+      process.kill(pid, 0);
+    } catch {
+      siblingAlive = false;
+    }
+    fs.writeFileSync(path.join(binDir, 'release-90'), '');
+    fs.writeFileSync(path.join(binDir, 'release-91'), '');
+    if (siblingAlive) process.kill(pid, 'SIGKILL');
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.equal(siblingAlive, false, 'the sibling process should be stopped');
+    assert.deepEqual(
+      childCalls()
+        .map((call) => call.task)
+        .sort(),
+      ['Task: gated-90', 'Task: gated-91', 'Task: hang'],
+    );
+  } finally {
+    fs.rmSync(path.join(binDir, 'release-90'), { force: true });
+    fs.rmSync(path.join(binDir, 'release-91'), { force: true });
+    if (fs.existsSync(pidFile)) {
+      try {
+        process.kill(Number(fs.readFileSync(pidFile, 'utf8')), 'SIGKILL');
+      } catch {}
+    }
+  }
+});
+
 test('shows a chain step that stopped with an error as failed', () => {
   const text = renderResult('chain', { exitCode: 0, stopReason: 'error', messages: [] });
   assert.match(text, /failed chain 0\/1 steps/);
@@ -1350,6 +1425,59 @@ test('runs parallel tasks in the background', async () => {
   );
   await waitFor(() => sent.length === 1);
   assert.match(sent[0]!.message.content, /finished:\n\nParallel: 2\/2 succeeded/);
+});
+
+test('keeps a failing background parallel job tracked until its sibling exits', async () => {
+  const { tool, sent } = loadExtension();
+  const statuses: (string | undefined)[] = [];
+  let failed = false;
+  const modelRegistry = modelRegistryWithFailingKey(async () => {
+    await waitFor(() => fs.existsSync(pidFile));
+    failed = true;
+    throw new Error('cannot read api key');
+  });
+  const uiCtx = {
+    ...ctx,
+    hasUI: true,
+    ui: { setStatus: (_key: string, text: string | undefined) => statuses.push(text) },
+    modelRegistry,
+  };
+  try {
+    await tool.execute(
+      '1',
+      {
+        tasks: [
+          { task: 'hang hold-term', provider: 'good', model: 'model' },
+          { task: 'fail', provider: 'bad', model: 'model' },
+        ],
+        background: true,
+      },
+      undefined,
+      undefined,
+      uiCtx,
+    );
+    await waitFor(() => failed);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+    assert.equal(sent.length, 0);
+    assert.deepEqual(statuses, ['1 subagent']);
+    process.kill(pid, 0);
+    fs.writeFileSync(path.join(binDir, 'release-hold'), '');
+    await waitFor(() => sent.length === 1);
+    assert.throws(() => process.kill(pid, 0));
+    assert.deepEqual(statuses, ['1 subagent', undefined]);
+    assert.match(
+      sent[0]!.message.content,
+      /^Background subagent job 1 failed:\n\ncannot read api key/,
+    );
+  } finally {
+    fs.rmSync(path.join(binDir, 'release-hold'), { force: true });
+    if (fs.existsSync(pidFile)) {
+      try {
+        process.kill(Number(fs.readFileSync(pidFile, 'utf8')), 'SIGKILL');
+      } catch {}
+    }
+  }
 });
 
 test('keeps a background subagent running when the tool call is aborted', async () => {

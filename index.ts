@@ -268,20 +268,40 @@ function getDisplayItems(messages: Message[]): DisplayItem[] {
 async function mapWithConcurrencyLimit<TIn, TOut>(
   items: TIn[],
   concurrency: number,
-  fn: (item: TIn, index: number) => Promise<TOut>,
+  signal: AbortSignal | undefined,
+  fn: (item: TIn, index: number, signal: AbortSignal) => Promise<TOut>,
 ): Promise<TOut[]> {
   if (items.length === 0) return [];
   const limit = Math.max(1, Math.min(concurrency, items.length));
   const results: TOut[] = Array.from({ length: items.length });
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (signal?.aborted) abort();
+  else signal?.addEventListener('abort', abort, { once: true });
   let nextIndex = 0;
+  let failure: { error: unknown } | undefined;
   const workers = Array.from({ length: limit }, async () => {
-    while (true) {
+    while (!controller.signal.aborted) {
       const current = nextIndex++;
       if (current >= items.length) return;
-      results[current] = await fn(items[current]!, current);
+      try {
+        results[current] = await fn(items[current]!, current, controller.signal);
+      } catch (error) {
+        if (!failure) {
+          failure = { error };
+          controller.abort();
+        }
+        return;
+      }
     }
   });
-  await Promise.all(workers);
+  try {
+    await Promise.all(workers);
+  } finally {
+    signal?.removeEventListener('abort', abort);
+  }
+  if (failure) throw failure.error;
+  if (signal?.aborted && nextIndex < items.length) throw new Error('Subagent was aborted');
   return results;
 }
 
@@ -810,30 +830,35 @@ async function runParallel(
     }
   };
 
-  const results = await mapWithConcurrencyLimit(tasks, MAX_CONCURRENCY, async (t, index) => {
-    const result = await runSingleAgent({
-      defaultCwd,
-      parent,
-      projectTrusted,
-      override: t,
-      modelRegistry,
-      label: `task ${index + 1}`,
-      task: t.task,
-      cwd: t.cwd,
-      signal,
-      onUpdate: (partial) => {
-        if (partial.details?.results[0]) {
-          allResults[index] = partial.details.results[0];
-          emitParallelUpdate();
-        }
-      },
-      updateOnSpawn: true,
-      makeDetails: makeDetails('parallel'),
-    });
-    allResults[index] = result;
-    emitParallelUpdate();
-    return result;
-  });
+  const results = await mapWithConcurrencyLimit(
+    tasks,
+    MAX_CONCURRENCY,
+    signal,
+    async (t, index, workerSignal) => {
+      const result = await runSingleAgent({
+        defaultCwd,
+        parent,
+        projectTrusted,
+        override: t,
+        modelRegistry,
+        label: `task ${index + 1}`,
+        task: t.task,
+        cwd: t.cwd,
+        signal: workerSignal,
+        onUpdate: (partial) => {
+          if (partial.details?.results[0]) {
+            allResults[index] = partial.details.results[0];
+            emitParallelUpdate();
+          }
+        },
+        updateOnSpawn: true,
+        makeDetails: makeDetails('parallel'),
+      });
+      allResults[index] = result;
+      emitParallelUpdate();
+      return result;
+    },
+  );
 
   const successCount = results.filter((r) => !isFailedResult(r)).length;
   const summaries = results.map((r) => {
