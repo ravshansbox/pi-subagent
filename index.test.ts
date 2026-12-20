@@ -974,6 +974,36 @@ test('collapses parallel tasks to a header and one line per task', () => {
   ]);
 });
 
+test('a user viewing clipped parallel results sees dots on the tool background', () => {
+  const result = getTool().renderResult(
+    {
+      content: [],
+      details: {
+        mode: 'parallel',
+        results: [{ label: 'long task name', exitCode: 0, usage: emptyUsage, messages: [] }],
+      },
+    },
+    { expanded: false },
+    { ...plainTheme, fg: (_color: string, text: string) => `\x1b[36m${text}\x1b[39m` },
+  );
+
+  for (const width of [2, 12]) {
+    const lines = result.render(width);
+    assert.equal(lines.length, 2);
+    for (const line of lines) {
+      assert.equal(stripVTControlCharacters(line).length, width);
+      const marker = '.'.repeat(Math.min(width, 3));
+      assert.ok(stripVTControlCharacters(line).endsWith(marker));
+      const background = '\x1b[45m';
+      const rowBeforeMarker = background + line.slice(0, line.lastIndexOf(marker));
+      const backgroundChanges = rowBeforeMarker
+        .split('\x1b')
+        .flatMap((sequence) => sequence.match(/^\[(?:0|45|49)?m/u)?.[0] ?? []);
+      assert.deepEqual(backgroundChanges, ['[45m']);
+    }
+  }
+});
+
 test('shows finished parallel tasks with a failure as failed', () => {
   const lines = renderResults('parallel', [
     { label: 'task 1', exitCode: 0, messages: [] },

@@ -1538,13 +1538,32 @@ export default function (pi: ExtensionAPI) {
         );
       };
 
+      const parallelRow = (text: string) => ({
+        invalidate() {},
+        render(width: number) {
+          const line = text.split('\n', 1)[0] ?? '';
+          const availableWidth = Math.max(1, width);
+          const rendered = truncateToWidth(line, availableWidth, '...', true);
+          if (visibleWidth(line) <= availableWidth) return [rendered];
+          const marker = '.'.repeat(Math.min(availableWidth, 3));
+          const resetMarker = `\x1b[0m${marker}\x1b[0m`;
+          const markerIndex = rendered.lastIndexOf(resetMarker);
+          if (markerIndex === -1) return [rendered];
+          return [
+            `${rendered.slice(0, markerIndex)}\x1b[22;39m${marker}${rendered.slice(markerIndex + resetMarker.length)}`,
+          ];
+        },
+      });
+
       const collapsedList = (header: string, results: SingleResult[]) => {
+        const row =
+          details.mode === 'parallel'
+            ? parallelRow
+            : (text: string) => new TruncatedText(text, 0, 0);
         const container = new Container();
-        container.addChild(new TruncatedText(header, 0, 0));
+        container.addChild(row(header));
         for (const r of results)
-          container.addChild(
-            new TruncatedText(`  ${collapsedLine(r, theme.fg('accent', r.label))}`, 0, 0),
-          );
+          container.addChild(row(`  ${collapsedLine(r, theme.fg('accent', r.label))}`));
         return container;
       };
 
