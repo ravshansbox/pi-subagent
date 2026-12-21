@@ -15,6 +15,28 @@ function isProcessRunning(pid: number): boolean {
   }
 }
 
+async function waitForPid(file: string): Promise<number> {
+  for (let i = 0; i < 200; i++) {
+    try {
+      const text = fs.readFileSync(file, 'utf8').trim();
+      if (/^[1-9]\d*$/.test(text)) return Number(text);
+    } catch {
+      // The pid file may not exist yet.
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error(`${path.basename(file)} was not written`);
+}
+
+function killPid(pid: number | undefined) {
+  if (pid === undefined || !Number.isSafeInteger(pid) || pid <= 0) return;
+  try {
+    process.kill(pid, 'SIGKILL');
+  } catch {
+    // The process may already have stopped.
+  }
+}
+
 async function assertAbortStopsSubagent(platform?: NodeJS.Platform) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-subagent-no-ps-'));
   const binDir = path.join(root, 'bin');
@@ -67,11 +89,7 @@ setInterval(() => {}, 1000);
       isProjectTrusted: () => true,
     };
     const run = tool.execute('1', { task: 'hang' }, controller.signal, undefined, ctx);
-    const deadline = Date.now() + 3000;
-    while (!fs.existsSync(pidFile) && Date.now() < deadline)
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    assert.ok(fs.existsSync(pidFile), 'the subagent did not start');
-    pid = Number(fs.readFileSync(pidFile, 'utf8'));
+    pid = await waitForPid(pidFile);
     controller.abort();
     await assert.rejects(
       Promise.race([
@@ -89,13 +107,7 @@ setInterval(() => {}, 1000);
     if (previousArgv1 === undefined) delete process.argv[1];
     else process.argv[1] = previousArgv1;
     if (platformDescriptor) Object.defineProperty(process, 'platform', platformDescriptor);
-    if (pid !== undefined) {
-      try {
-        process.kill(pid, 'SIGKILL');
-      } catch {
-        // The process may already have stopped.
-      }
-    }
+    killPid(pid);
     fs.rmSync(root, { recursive: true, force: true });
   }
 }
@@ -188,11 +200,7 @@ setInterval(() => {}, 1000);
           makeContext(projectDir),
         );
       assert.match(result.content[0]?.text ?? '', /^Started background subagent job 1\./);
-      const deadline = Date.now() + 3000;
-      while (!fs.existsSync(pidFile) && Date.now() < deadline)
-        await new Promise((resolve) => setTimeout(resolve, 20));
-      assert.ok(fs.existsSync(pidFile), 'the subagent did not start');
-      pid = Number(fs.readFileSync(pidFile, 'utf8'));
+      pid = await waitForPid(pidFile);
       await Promise.race([
         Promise.all((handlers['session_shutdown'] ?? []).map((handler) => handler())),
         new Promise((_resolve, reject) =>
@@ -204,13 +212,7 @@ setInterval(() => {}, 1000);
       process.env['PATH'] = previousPath;
       if (previousArgv1 === undefined) delete process.argv[1];
       else process.argv[1] = previousArgv1;
-      if (pid !== undefined) {
-        try {
-          process.kill(pid, 'SIGKILL');
-        } catch {
-          // The process may already have stopped.
-        }
-      }
+      killPid(pid);
       fs.rmSync(root, { recursive: true, force: true });
     }
   },
@@ -238,11 +240,7 @@ test(
         undefined,
         makeContext(projectDir),
       );
-      const deadline = Date.now() + 3000;
-      while (!fs.existsSync(pidFile) && Date.now() < deadline)
-        await new Promise((resolve) => setTimeout(resolve, 20));
-      assert.ok(fs.existsSync(pidFile), 'the background command did not start');
-      pid = Number(fs.readFileSync(pidFile, 'utf8'));
+      pid = await waitForPid(pidFile);
       await Promise.race([
         Promise.all((handlers['session_shutdown'] ?? []).map((handler) => handler())),
         new Promise((_resolve, reject) =>
@@ -255,13 +253,7 @@ test(
       process.env['PATH'] = previousPath;
       if (previousArgv1 === undefined) delete process.argv[1];
       else process.argv[1] = previousArgv1;
-      if (pid !== undefined) {
-        try {
-          process.kill(pid, 'SIGKILL');
-        } catch {
-          // The process may already have stopped.
-        }
-      }
+      killPid(pid);
       fs.rmSync(root, { recursive: true, force: true });
     }
   },

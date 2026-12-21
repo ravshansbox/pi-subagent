@@ -523,13 +523,25 @@ async function runSingleAgent({
       : undefined;
   if (signal?.aborted) throw new Error('Subagent was aborted');
   let wasAborted = false;
+  await getDarwinProcessApi();
   const marker = randomUUID();
   const shellRecord = createJobShellRecord();
   let exitCode = 1;
   try {
     exitCode = await new Promise<number>((resolve) => {
       const invocation = getPiInvocation(args, Boolean(runtimeKey));
-      const proc = spawn(invocation.command, invocation.args, {
+      const gated = process.platform === 'darwin';
+      const spawnCommand = gated ? '/bin/sh' : invocation.command;
+      const spawnArgs = gated
+        ? [
+            '-c',
+            `${waitForJobGateCommand(shellRecord)}\nexec "$@"`,
+            'pi-subagent',
+            invocation.command,
+            ...invocation.args,
+          ]
+        : invocation.args;
+      const proc = spawn(spawnCommand, spawnArgs, {
         cwd: effectiveCwd,
         env: {
           ...createJobEnvironment(marker, shellRecord),
@@ -540,7 +552,13 @@ async function runSingleAgent({
         detached: true,
         stdio: runtimeKey ? ['pipe', 'pipe', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe'],
       });
-      const job: TrackedProcessJob = { child: proc, marker, trackedPids: new Map(), shellRecord };
+      const job: TrackedProcessJob = {
+        child: proc,
+        marker,
+        trackedPids: new Map(),
+        trackedUniqueIds: new Set(),
+        shellRecord,
+      };
       let finished = false;
       void trackJobDescendants(job, () => !finished);
       const keyPipe = proc.stdio[3];
@@ -551,6 +569,7 @@ async function runSingleAgent({
       if (updateOnSpawn) proc.once('spawn', emitUpdate);
       proc.stdin.on('error', () => {});
       proc.stdin.end(`Task: ${task}`);
+      if (gated) void releaseJobGate(shellRecord);
       let buffer = '';
       let stopPromise: Promise<void> | undefined;
       const stop = () => {
@@ -722,6 +741,7 @@ interface TrackedProcessJob {
   child: ChildProcess;
   marker: string;
   trackedPids: Map<number, string>;
+  trackedUniqueIds: Set<bigint>;
   shellRecord: JobShellRecord;
 }
 
@@ -749,6 +769,23 @@ function registerProcessJobTracking(pi: ExtensionAPI): void {
 function createJobShellRecord(): JobShellRecord {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-subagent-shells-'));
   return { directory, file: path.join(directory, 'pids') };
+}
+
+function jobGateFile(record: JobShellRecord): string {
+  return path.join(record.directory, 'gate');
+}
+
+function waitForJobGateCommand(record: JobShellRecord): string {
+  return `while [ ! -e ${shellQuote(jobGateFile(record))} ]; do :; done`;
+}
+
+async function releaseJobGate(record: JobShellRecord): Promise<void> {
+  await delay(1);
+  try {
+    fs.writeFileSync(jobGateFile(record), '');
+  } catch {
+    return;
+  }
 }
 
 function removeJobShellRecord(record: JobShellRecord): void {
@@ -790,6 +827,102 @@ interface ProcessEntry {
   pgid: number;
   state: string;
   start: string;
+  uniqueId?: bigint;
+  parentUniqueId?: bigint;
+}
+
+interface DarwinProcessInfo extends ProcessEntry {
+  pid: number;
+}
+
+interface DarwinProcessApi {
+  listPids(buffer: Buffer): number;
+  listChildPids(parentPid: number, buffer: Buffer): number;
+  processInfo(pid: number): DarwinProcessInfo | undefined;
+}
+
+const DARWIN_PID_BUFFER_SIZE = 16_384 * 4;
+let darwinProcessApiPromise: Promise<DarwinProcessApi | undefined> | undefined;
+
+async function loadDarwinProcessApi(): Promise<DarwinProcessApi | undefined> {
+  if (process.platform !== 'darwin') return undefined;
+  try {
+    const originalEmitWarning = process.emitWarning;
+    process.emitWarning = ((warning: string | Error, ...args: unknown[]) => {
+      if (typeof warning === 'string' && warning.includes('FFI is an experimental feature')) return;
+      (originalEmitWarning as (...params: unknown[]) => void).call(process, warning, ...args);
+    }) as typeof process.emitWarning;
+    let ffi: typeof import('node:ffi');
+    try {
+      ffi = await import('node:ffi');
+    } finally {
+      process.emitWarning = originalEmitWarning;
+    }
+    const { functions } = ffi.dlopen('/usr/lib/libproc.dylib', {
+      proc_listallpids: { arguments: ['pointer', 'i32'], return: 'i32' },
+      proc_listchildpids: { arguments: ['i32', 'pointer', 'i32'], return: 'i32' },
+      proc_pidinfo: { arguments: ['i32', 'i32', 'u64', 'pointer', 'i32'], return: 'i32' },
+    });
+    const infoBuffer = Buffer.alloc(256);
+    return {
+      listPids: (buffer) => functions.proc_listallpids(buffer, buffer.length),
+      listChildPids: (parentPid, buffer) =>
+        functions.proc_listchildpids(parentPid, buffer, buffer.length),
+      processInfo: (pid) => {
+        const size = functions.proc_pidinfo(pid, 3, 0n, infoBuffer, infoBuffer.length);
+        if (size < 136) return undefined;
+        const status = infoBuffer.readUInt32LE(4);
+        const info: DarwinProcessInfo = {
+          pid: infoBuffer.readUInt32LE(12),
+          ppid: infoBuffer.readUInt32LE(16),
+          pgid: infoBuffer.readUInt32LE(100),
+          state: status === 5 ? 'Z' : 'S',
+          start: `${infoBuffer.readBigUInt64LE(120)}:${infoBuffer.readBigUInt64LE(128)}`,
+        };
+        const identifierSize = functions.proc_pidinfo(pid, 17, 0n, infoBuffer, infoBuffer.length);
+        if (identifierSize >= 32) {
+          info.uniqueId = infoBuffer.readBigUInt64LE(16);
+          info.parentUniqueId = infoBuffer.readBigUInt64LE(24);
+        }
+        return info;
+      },
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+function getDarwinProcessApi(): Promise<DarwinProcessApi | undefined> {
+  if (process.platform !== 'darwin') return Promise.resolve(undefined);
+  darwinProcessApiPromise ??= loadDarwinProcessApi();
+  return darwinProcessApiPromise;
+}
+
+async function readDarwinProcessTable(
+  api: DarwinProcessApi,
+): Promise<Map<number, ProcessEntry> | undefined> {
+  try {
+    const buffer = Buffer.alloc(DARWIN_PID_BUFFER_SIZE);
+    const count = api.listPids(buffer);
+    if (count < 0) return undefined;
+    const table = new Map<number, ProcessEntry>();
+    for (let index = 0; index < count; index++) {
+      const info = api.processInfo(buffer.readInt32LE(index * 4));
+      if (!info) continue;
+      table.set(info.pid, {
+        ppid: info.ppid,
+        pgid: info.pgid,
+        state: info.state,
+        start: info.start,
+        ...(info.uniqueId !== undefined ? { uniqueId: info.uniqueId } : {}),
+        ...(info.parentUniqueId !== undefined ? { parentUniqueId: info.parentUniqueId } : {}),
+      });
+      if (index > 0 && index % 256 === 0) await delay(0);
+    }
+    return table;
+  } catch {
+    return undefined;
+  }
 }
 
 async function readLinuxProcessTable(): Promise<Map<number, ProcessEntry> | undefined> {
@@ -826,6 +959,11 @@ async function readLinuxProcessTable(): Promise<Map<number, ProcessEntry> | unde
 async function readProcessTable(): Promise<Map<number, ProcessEntry> | undefined> {
   if (process.platform === 'linux') {
     const table = await readLinuxProcessTable();
+    if (table) return table;
+  }
+  const darwinApi = await getDarwinProcessApi();
+  if (darwinApi) {
+    const table = await readDarwinProcessTable(darwinApi);
     if (table) return table;
   }
   try {
@@ -925,6 +1063,7 @@ function collectJobPids(
   for (const [pid, entry] of table) {
     if (entry.state.startsWith('Z')) continue;
     if (job.trackedPids.get(pid) === entry.start) pids.add(pid);
+    if (entry.uniqueId !== undefined && job.trackedUniqueIds.has(entry.uniqueId)) pids.add(pid);
     if (bashPid !== undefined && entry.pgid === bashPid) pids.add(pid);
     if (shellPids.has(pid) || shellPids.has(entry.pgid)) pids.add(pid);
     if (markerPids.has(pid)) pids.add(pid);
@@ -934,15 +1073,22 @@ function collectJobPids(
     changed = false;
     for (const [pid, entry] of table) {
       if (pids.has(pid) || entry.state.startsWith('Z')) continue;
-      if (pids.has(entry.ppid)) {
+      if (
+        pids.has(entry.ppid) ||
+        (entry.parentUniqueId !== undefined && job.trackedUniqueIds.has(entry.parentUniqueId))
+      ) {
         pids.add(pid);
         changed = true;
+        if (entry.uniqueId !== undefined) job.trackedUniqueIds.add(entry.uniqueId);
       }
     }
   }
   for (const pid of pids) {
     const entry = table.get(pid);
-    if (entry) job.trackedPids.set(pid, entry.start);
+    if (entry) {
+      job.trackedPids.set(pid, entry.start);
+      if (entry.uniqueId !== undefined) job.trackedUniqueIds.add(entry.uniqueId);
+    }
   }
   return pids;
 }
@@ -963,7 +1109,77 @@ function signalProcess(pid: number, signal: NodeJS.Signals): boolean {
   }
 }
 
+async function trackJobDescendantsFast(
+  job: TrackedProcessJob,
+  isActive: () => boolean,
+  api: DarwinProcessApi,
+): Promise<void> {
+  const childBuffer = Buffer.alloc(DARWIN_PID_BUFFER_SIZE);
+  const maxPids = Math.floor(childBuffer.length / 4);
+  let burstUntil = performance.now() + 250;
+  while (isActive()) {
+    const shellPids = readJobShellPids(job.shellRecord);
+    const queue: number[] = [];
+    const descendantPids = new Set<number>();
+    if (job.child.pid !== undefined) queue.push(job.child.pid);
+    for (const pid of shellPids) queue.push(pid);
+    for (const pid of job.trackedPids.keys()) queue.push(pid);
+    const inspected = new Set<number>();
+    let discoveredJobPid = false;
+    while (queue.length > 0) {
+      const parentPid = queue.pop();
+      if (parentPid === undefined || inspected.has(parentPid)) continue;
+      inspected.add(parentPid);
+      const parentInfo = api.processInfo(parentPid);
+      if (!parentInfo) continue;
+      const trackedStart = job.trackedPids.get(parentPid);
+      if (trackedStart !== undefined && trackedStart !== parentInfo.start) {
+        job.trackedPids.delete(parentPid);
+        continue;
+      }
+      const belongs =
+        parentPid === job.child.pid ||
+        shellPids.has(parentPid) ||
+        descendantPids.has(parentPid) ||
+        job.trackedPids.get(parentPid) === parentInfo.start ||
+        (parentInfo.uniqueId !== undefined && job.trackedUniqueIds.has(parentInfo.uniqueId));
+      if (!belongs) continue;
+      if (parentInfo.uniqueId !== undefined) {
+        job.trackedUniqueIds.add(parentInfo.uniqueId);
+      }
+      if (parentInfo.state === 'Z') continue;
+      if (job.trackedPids.get(parentPid) !== parentInfo.start) {
+        job.trackedPids.set(parentPid, parentInfo.start);
+        discoveredJobPid = true;
+      }
+      const count = api.listChildPids(parentPid, childBuffer);
+      const limit = Math.min(count, maxPids);
+      for (let index = 0; index < limit; index++) {
+        const childPid = childBuffer.readInt32LE(index * 4);
+        if (childPid <= 0 || inspected.has(childPid)) continue;
+        descendantPids.add(childPid);
+        queue.push(childPid);
+      }
+    }
+    if (discoveredJobPid) burstUntil = performance.now() + 200;
+    await delay(performance.now() < burstUntil ? 1 : 2, undefined, { ref: false });
+  }
+}
+
 async function trackJobDescendants(job: TrackedProcessJob, isActive: () => boolean): Promise<void> {
+  const darwinApi = await getDarwinProcessApi();
+  if (darwinApi) {
+    const slow = (async () => {
+      while (isActive()) {
+        await delay(BASH_DESCENDANT_POLL_MS, undefined, { ref: false });
+        if (!isActive()) return;
+        const table = await readProcessTable();
+        if (table) collectJobPids(job, table, new Set());
+      }
+    })();
+    await Promise.all([trackJobDescendantsFast(job, isActive, darwinApi), slow]);
+    return;
+  }
   while (isActive()) {
     await delay(BASH_DESCENDANT_POLL_MS, undefined, { ref: false });
     if (!isActive()) return;
@@ -1342,6 +1558,7 @@ function isValidMaxDepth(value: unknown): value is number {
 }
 
 export default function (pi: ExtensionAPI) {
+  void getDarwinProcessApi();
   registerProcessJobTracking(pi);
   const parentOptions = parseArgs(process.argv.slice(2));
   const excludeTools = parentOptions.excludeTools ?? [];
@@ -1489,6 +1706,7 @@ export default function (pi: ExtensionAPI) {
         ctx,
       ) {
         const waitsForExit = ctx.mode !== 'tui' && ctx.mode !== 'rpc';
+        await getDarwinProcessApi();
         const jobId = nextJobId++;
         const logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-background-bash-'));
         const logPath = path.join(logDir, 'output.log');
@@ -1525,7 +1743,9 @@ export default function (pi: ExtensionAPI) {
         const marker = randomUUID();
         const shellRecord = createJobShellRecord();
         const env = createJobEnvironment(marker, shellRecord);
-        const command = recordShellPidCommand(env);
+        const recordCommand = recordShellPidCommand(env);
+        const gateCommand = process.platform === 'darwin' ? waitForJobGateCommand(shellRecord) : '';
+        const command = [recordCommand, gateCommand].filter(Boolean).join('\n');
         const child = spawn(
           'bash',
           ['-c', command ? `${command}\n${params.command}` : params.command],
@@ -1577,6 +1797,7 @@ export default function (pi: ExtensionAPI) {
           exited,
           marker,
           trackedPids: new Map<number, string>(),
+          trackedUniqueIds: new Set<bigint>(),
           shellRecord,
         };
         backgroundBashJobs.set(jobId, job);
@@ -1619,6 +1840,7 @@ export default function (pi: ExtensionAPI) {
           void finish();
         });
 
+        if (process.platform === 'darwin') await releaseJobGate(shellRecord);
         if (!(await launch)) {
           backgroundBashJobs.delete(jobId);
           removeJobShellRecord(shellRecord);

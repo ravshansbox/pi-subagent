@@ -225,6 +225,35 @@ async function waitFor(check: () => boolean) {
   }
 }
 
+function readPid(file: string): number | undefined {
+  try {
+    const text = fs.readFileSync(file, 'utf8').trim();
+    if (!/^[1-9]\d*$/.test(text)) return undefined;
+    const pid = Number(text);
+    return Number.isSafeInteger(pid) ? pid : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function waitForPid(file: string): Promise<number> {
+  let pid: number | undefined;
+  await waitFor(() => {
+    pid = readPid(file);
+    return pid !== undefined;
+  });
+  return pid!;
+}
+
+function killPid(pid: number | undefined) {
+  if (pid === undefined || !Number.isSafeInteger(pid) || pid <= 0) return;
+  try {
+    process.kill(pid, 'SIGKILL');
+  } catch {
+    // The process may already have stopped.
+  }
+}
+
 const plainTheme = { fg: (_color: string, text: string) => text, bold: (text: string) => text };
 const emptyUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, turns: 0 };
 
@@ -993,7 +1022,7 @@ test('user running a parallel batch with a failing worker sees siblings stop and
   try {
     const run = tool.execute('1', { tasks }, undefined, undefined, { ...ctx, modelRegistry });
     await assert.rejects(run, /cannot read api key/);
-    const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+    const pid = await waitForPid(pidFile);
     let siblingAlive = true;
     try {
       process.kill(pid, 0);
@@ -1014,11 +1043,7 @@ test('user running a parallel batch with a failing worker sees siblings stop and
   } finally {
     fs.rmSync(path.join(binDir, 'release-90'), { force: true });
     fs.rmSync(path.join(binDir, 'release-91'), { force: true });
-    if (fs.existsSync(pidFile)) {
-      try {
-        process.kill(Number(fs.readFileSync(pidFile, 'utf8')), 'SIGKILL');
-      } catch {}
-    }
+    killPid(readPid(pidFile));
   }
 });
 
@@ -1351,18 +1376,13 @@ test('user aborting a subagent stops the processes it started', async () => {
     undefined,
     ctx,
   );
-  await waitFor(() => fs.existsSync(childPidFile));
-  const childPid = Number(fs.readFileSync(childPidFile, 'utf8'));
+  const childPid = await waitForPid(childPidFile);
   try {
     controller.abort();
     await assert.rejects(run, /aborted/);
     assert.equal(isProcessRunning(childPid), false);
   } finally {
-    try {
-      process.kill(childPid, 'SIGKILL');
-    } catch {
-      // The process may already have stopped.
-    }
+    killPid(childPid);
   }
 });
 
@@ -1393,7 +1413,7 @@ test('user aborting a parallel batch rejects it', async () => {
     undefined,
     ctx,
   );
-  await waitFor(() => fs.existsSync(pidFile));
+  await waitForPid(pidFile);
   controller.abort();
   await assert.rejects(run, /aborted/);
 });
@@ -1407,7 +1427,7 @@ test('user aborting a chain rejects it and does not start later steps', async ()
     undefined,
     ctx,
   );
-  await waitFor(() => fs.existsSync(pidFile));
+  await waitForPid(pidFile);
   controller.abort();
   await assert.rejects(run, /aborted/);
   assert.equal(childCalls().length, 1);
@@ -1729,7 +1749,7 @@ test('keeps a failing background parallel job tracked until its sibling exits', 
   const statuses: (string | undefined)[] = [];
   let failed = false;
   const modelRegistry = modelRegistryWithFailingKey(async () => {
-    await waitFor(() => fs.existsSync(pidFile));
+    await waitFor(() => readPid(pidFile) !== undefined);
     failed = true;
     throw new Error('cannot read api key');
   });
@@ -1755,7 +1775,7 @@ test('keeps a failing background parallel job tracked until its sibling exits', 
     );
     await waitFor(() => failed);
     await new Promise((resolve) => setTimeout(resolve, 50));
-    const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+    const pid = await waitForPid(pidFile);
     assert.equal(sent.length, 0);
     assert.deepEqual(statuses, ['1 subagent']);
     process.kill(pid, 0);
@@ -1769,11 +1789,7 @@ test('keeps a failing background parallel job tracked until its sibling exits', 
     );
   } finally {
     fs.rmSync(path.join(binDir, 'release-hold'), { force: true });
-    if (fs.existsSync(pidFile)) {
-      try {
-        process.kill(Number(fs.readFileSync(pidFile, 'utf8')), 'SIGKILL');
-      } catch {}
-    }
+    killPid(readPid(pidFile));
   }
 });
 
@@ -1828,8 +1844,7 @@ test(
       undefined,
       ctx,
     );
-    await waitFor(() => fs.existsSync(pidFile));
-    const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+    const pid = await waitForPid(pidFile);
     for (const handler of handlers['session_shutdown'] ?? []) await handler();
     assert.throws(() => process.kill(pid, 0));
     assert.equal(sent.length, 0);
@@ -1839,8 +1854,7 @@ test(
 test('stops background subagents when the session shuts down', async () => {
   const { tool, sent, handlers } = loadExtension();
   await tool.execute('1', { task: 'hang', background: true }, undefined, undefined, ctx);
-  await waitFor(() => fs.existsSync(pidFile));
-  const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+  const pid = await waitForPid(pidFile);
   for (const handler of handlers['session_shutdown'] ?? []) await handler();
   await waitFor(() => {
     try {
@@ -1863,17 +1877,12 @@ test('user shutting down the session stops processes started by a background sub
     undefined,
     ctx,
   );
-  await waitFor(() => fs.existsSync(childPidFile));
-  const childPid = Number(fs.readFileSync(childPidFile, 'utf8'));
+  const childPid = await waitForPid(childPidFile);
   try {
     for (const handler of handlers['session_shutdown'] ?? []) await handler();
     assert.equal(isProcessRunning(childPid), false);
   } finally {
-    try {
-      process.kill(childPid, 'SIGKILL');
-    } catch {
-      // The process may already have stopped.
-    }
+    killPid(childPid);
   }
 });
 
@@ -2076,8 +2085,7 @@ test('user shutting down the session stops an ordinary background command prompt
     undefined,
     ctx,
   );
-  await waitFor(() => fs.existsSync(childPidFile));
-  const childPid = Number(fs.readFileSync(childPidFile, 'utf8'));
+  const childPid = await waitForPid(childPidFile);
   assert.ok(isProcessRunning(childPid));
   const startedAt = performance.now();
   for (const handler of handlers['session_shutdown'] ?? []) await handler();
@@ -2136,7 +2144,7 @@ for (const bashExitsBeforeShutdown of [false, true]) {
 }
 
 function detachedDescendantCommand(pidFile: string): string {
-  return `node -e 'const { spawn } = require("node:child_process"); const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore" }); child.unref(); require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));'`;
+  return `node -e 'const { spawn } = require("node:child_process"); const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore" }); child.unref(); const fs = require("node:fs"); const target = ${JSON.stringify(pidFile)}; fs.writeFileSync(target + ".tmp", String(child.pid)); fs.renameSync(target + ".tmp", target);'`;
 }
 
 test(
@@ -2153,15 +2161,8 @@ test(
       undefined,
       ctx,
     );
-    await waitFor(() => fs.existsSync(pidFile));
-    const detachedPid = Number(fs.readFileSync(pidFile, 'utf8'));
-    testContext.after(() => {
-      try {
-        process.kill(detachedPid, 'SIGKILL');
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
-      }
-    });
+    const detachedPid = await waitForPid(pidFile);
+    testContext.after(() => killPid(detachedPid));
     await waitFor(() => sent.length === 1);
     assert.ok(isProcessRunning(detachedPid), 'detached descendant stopped before shutdown');
     for (const handler of handlers['session_shutdown'] ?? []) await handler();
@@ -2184,14 +2185,8 @@ for (const mode of ['print', 'json'] as const) {
         undefined,
         { ...ctx, mode },
       );
-      const detachedPid = Number(fs.readFileSync(pidFile, 'utf8'));
-      testContext.after(() => {
-        try {
-          process.kill(detachedPid, 'SIGKILL');
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
-        }
-      });
+      const detachedPid = await waitForPid(pidFile);
+      testContext.after(() => killPid(detachedPid));
       assert.ok(isProcessRunning(detachedPid), 'detached descendant stopped before shutdown');
       for (const handler of handlers['session_shutdown'] ?? []) await handler();
       assert.equal(isProcessRunning(detachedPid), false, 'detached descendant survived shutdown');

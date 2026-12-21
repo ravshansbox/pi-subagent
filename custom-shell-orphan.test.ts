@@ -19,6 +19,19 @@ function running(pid: number) {
   return state !== '' && !state.startsWith('Z');
 }
 
+async function waitForPid(file: string): Promise<number> {
+  for (let i = 0; i < 200; i++) {
+    try {
+      const text = fs.readFileSync(file, 'utf8').trim();
+      if (/^[1-9]\d*$/.test(text)) return Number(text);
+    } catch {
+      // The pid file may not exist yet.
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error(`${path.basename(file)} was not written`);
+}
+
 test(
   'real Pi subagent abort stops a background system process started with a non-bash shell',
   { timeout: 30000 },
@@ -138,10 +151,7 @@ test(
         .get('subagent')
         .execute('1', { task: 'start a background job' }, controller.signal, undefined, ctx);
       await secondRequest;
-      for (let i = 0; i < 100 && !fs.existsSync(pidFile); i++) {
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      }
-      const sleepPid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+      const sleepPid = await waitForPid(pidFile);
       try {
         await new Promise((resolve) => setTimeout(resolve, 100));
         if (!running(sleepPid)) throw new Error('sleep not running before abort');

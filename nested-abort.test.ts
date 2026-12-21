@@ -17,6 +17,28 @@ function isProcessRunning(pid: number): boolean {
   return state !== '' && !state.startsWith('Z');
 }
 
+async function waitForPid(file: string): Promise<number> {
+  for (let i = 0; i < 200; i++) {
+    try {
+      const text = fs.readFileSync(file, 'utf8').trim();
+      if (/^[1-9]\d*$/.test(text)) return Number(text);
+    } catch {
+      // The pid file may not exist yet.
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error(`${path.basename(file)} was not written`);
+}
+
+function killPid(pid: number) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return;
+  try {
+    process.kill(pid, 'SIGKILL');
+  } catch {
+    // The process may already have stopped.
+  }
+}
+
 test(
   'aborting a subagent stops a descendant started by a nested subagent',
   { timeout: 15000 },
@@ -81,19 +103,13 @@ if (depth === 2) {
     };
     const controller = new AbortController();
     const run = tool.execute('1', { task: 'outer' }, controller.signal, undefined, ctx);
-    for (let i = 0; i < 200 && !fs.existsSync(pidFile); i++)
-      await new Promise((r) => setTimeout(r, 50));
-    const descendantPid = Number(fs.readFileSync(pidFile, 'utf8'));
+    const descendantPid = await waitForPid(pidFile);
     try {
       controller.abort();
       await assert.rejects(run, /aborted/);
       assert.equal(isProcessRunning(descendantPid), false, 'nested descendant survived abort');
     } finally {
-      try {
-        process.kill(descendantPid, 'SIGKILL');
-      } catch {
-        // The process may already have stopped.
-      }
+      killPid(descendantPid);
     }
   },
 );
@@ -171,19 +187,13 @@ if (depth === 2) {
     };
     const result = await tool.execute('1', { task: 'outer' }, undefined, undefined, ctx);
     assert.equal(result.isError, undefined);
-    const ancestorPid = Number(fs.readFileSync(ancestorPidFile, 'utf8'));
-    const innerPid = Number(fs.readFileSync(innerPidFile, 'utf8'));
+    const ancestorPid = await waitForPid(ancestorPidFile);
+    const innerPid = await waitForPid(innerPidFile);
     try {
       assert.equal(isProcessRunning(innerPid), false, 'inner descendant survived abort');
       assert.equal(isProcessRunning(ancestorPid), true, 'ancestor process was signalled');
     } finally {
-      for (const pid of [ancestorPid, innerPid]) {
-        try {
-          process.kill(pid, 'SIGKILL');
-        } catch {
-          // The process may already have stopped.
-        }
-      }
+      for (const pid of [ancestorPid, innerPid]) killPid(pid);
     }
   },
 );
