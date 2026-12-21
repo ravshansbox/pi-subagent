@@ -109,6 +109,35 @@ test('user delegating to a symlink of the parent cwd keeps a denied trust decisi
   assert.ok(args.includes('--no-approve'), `child args did not deny trust: ${args.join(' ')}`);
 });
 
+test(
+  'user delegating to a differently cased path of the parent cwd keeps the parent trust decision',
+  { skip: process.platform !== 'darwin' },
+  async () => {
+    const { result, args } = await runWithMockPi(({ root, projectDir }) => ({
+      parentCwd: projectDir,
+      cwd: path.join(root, 'PROJECT'),
+    }));
+    assert.equal(result.isError, undefined, result.content[0]?.text);
+    assert.ok(args.includes('--approve'), `child args did not carry trust: ${args.join(' ')}`);
+  },
+);
+
+test(
+  'user delegating to a differently cased path of the parent cwd keeps a denied trust decision',
+  { skip: process.platform !== 'darwin' },
+  async () => {
+    const { result, args } = await runWithMockPi(
+      ({ root, projectDir }) => ({
+        parentCwd: projectDir,
+        cwd: path.join(root, 'PROJECT'),
+      }),
+      false,
+    );
+    assert.equal(result.isError, undefined, result.content[0]?.text);
+    assert.ok(args.includes('--no-approve'), `child args did not deny trust: ${args.join(' ')}`);
+  },
+);
+
 test('user delegating to a different directory does not carry the parent trust decision', async () => {
   const { result, args } = await runWithMockPi(({ projectDir, otherDir }) => ({
     parentCwd: projectDir,

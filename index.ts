@@ -57,6 +57,19 @@ function canonicalPath(target: string): string {
     return resolved;
   }
 }
+
+function sameDirectory(left: string, right: string): boolean {
+  const resolvedLeft = path.resolve(left);
+  const resolvedRight = path.resolve(right);
+  try {
+    const leftStat = fs.statSync(resolvedLeft);
+    const rightStat = fs.statSync(resolvedRight);
+    if (leftStat.isDirectory() && rightStat.isDirectory()) {
+      return leftStat.dev === rightStat.dev && leftStat.ino === rightStat.ino;
+    }
+  } catch {}
+  return canonicalPath(resolvedLeft) === canonicalPath(resolvedRight);
+}
 const BASH_DESCENDANT_POLL_MS = 100;
 const BASH_STREAM_CLOSE_GRACE_MS = 100;
 const EXITED_BASH_JOB_POLL_MS = 1000;
@@ -482,7 +495,7 @@ async function runSingleAgent({
     args.push('--exclude-tools', settings.excludeTools.join(','));
   if (!settings.tools.some((tool) => tool.startsWith('mcp__') || MCP_RESOURCE_TOOLS.has(tool)))
     args.push('--no-mcp');
-  if (canonicalPath(effectiveCwd) === canonicalPath(defaultCwd)) {
+  if (sameDirectory(effectiveCwd, defaultCwd)) {
     args.push(projectTrusted ? '--approve' : '--no-approve');
   }
   const model =
