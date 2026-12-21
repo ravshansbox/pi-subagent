@@ -158,3 +158,31 @@ test(
     );
   },
 );
+
+test(
+  'user delegating with an equals extension flag value starting with a dash gets a subagent with the same flag value',
+  { timeout: 30000 },
+  async () => {
+    const { parentFlag, subagentFlag } = await delegate(['--target-host=-remote-host']);
+    assert.equal(parentFlag.target, '-remote-host');
+    assert.equal(
+      subagentFlag.target,
+      '-remote-host',
+      'the subagent extension did not receive the parent CLI flag value',
+    );
+  },
+);
+
+test(
+  'user delegating with an equals extension flag value starting with an at sign gets a subagent with the same flag value',
+  { timeout: 30000 },
+  async () => {
+    const { parentFlag, subagentFlag } = await delegate(['--target-host=@remote-host']);
+    assert.equal(parentFlag.target, '@remote-host');
+    assert.equal(
+      subagentFlag.target,
+      '@remote-host',
+      'the subagent extension did not receive the parent CLI flag value',
+    );
+  },
+);

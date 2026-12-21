@@ -2011,8 +2011,7 @@ export default function (pi: ExtensionAPI) {
   }
   for (const [name, value] of parentOptions.unknownFlags) {
     if (name === 'agent-dir') continue;
-    extensionArgs.push(`--${name}`);
-    if (typeof value === 'string') extensionArgs.push(value);
+    extensionArgs.push(typeof value === 'string' ? `--${name}=${value}` : `--${name}`);
   }
   const depth = Number(process.env['PI_SUBAGENT_DEPTH']) || 0;
   const inheritedMaxDepthText = process.env['PI_SUBAGENT_MAX_DEPTH'];
