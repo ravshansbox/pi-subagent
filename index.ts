@@ -29,6 +29,11 @@ import {
 } from '@earendil-works/pi-tui';
 import { type Static, Type } from 'typebox';
 
+const MCP_RESOURCE_TOOLS = new Set([
+  'list_mcp_resources',
+  'list_mcp_resource_templates',
+  'read_mcp_resource',
+]);
 const MAX_PARALLEL_TASKS = 8;
 const MAX_CHAIN_STEPS = 8;
 const MAX_CONCURRENCY = 4;
@@ -450,7 +455,8 @@ async function runSingleAgent({
   if (settings.thinkingLevel) args.push('--thinking', settings.thinkingLevel);
   args.push(...settings.extensionArgs);
   args.push('--tools', settings.tools.join(','));
-  if (!settings.tools.some((tool) => tool.startsWith('mcp__'))) args.push('--no-mcp');
+  if (!settings.tools.some((tool) => tool.startsWith('mcp__') || MCP_RESOURCE_TOOLS.has(tool)))
+    args.push('--no-mcp');
   if (path.resolve(effectiveCwd) === path.resolve(defaultCwd)) {
     args.push(projectTrusted ? '--approve' : '--no-approve');
   }
