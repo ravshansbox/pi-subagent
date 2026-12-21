@@ -62,8 +62,8 @@ Task previews fit the terminal width. When a preview is shortened, the ellipsis 
 ## Development
 
 ```bash
-npm install
-npm run check
+pnpm install
+pnpm run check
 ```
 
 ## Releases
