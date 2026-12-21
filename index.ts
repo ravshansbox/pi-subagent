@@ -1,4 +1,5 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -45,10 +46,12 @@ const MAX_OUTPUT_BYTES_LIMIT = 1024 * 1024;
 const STDERR_CAP = 50 * 1024;
 const DEFAULT_MAX_DEPTH = 2;
 const SHUTDOWN_GRACE_MS = 5000;
-const BASH_GROUP_POLL_MS = 50;
+const BASH_JOB_POLL_MS = 50;
+const BASH_DESCENDANT_POLL_MS = 100;
 const BASH_STREAM_CLOSE_GRACE_MS = 100;
-const EXITED_BASH_GROUP_POLL_MS = 1000;
+const EXITED_BASH_JOB_POLL_MS = 1000;
 const MAX_BACKGROUND_BASH_LOG_BYTES = 10 * 1024 * 1024;
+const BACKGROUND_BASH_JOB_ENV = 'PI_SUBAGENT_BACKGROUND_BASH_JOB';
 const BACKGROUND_BASH_TRUNCATION_NOTICE = '\n[output truncated: log limit of 10 MiB reached]\n';
 const execFileAsync = promisify(execFile);
 
@@ -489,11 +492,14 @@ async function runSingleAgent({
   let credentialProvider: string | undefined;
   if (settings.provider && settings.model && modelRegistry?.getAll) {
     try {
+      const modelRuntime: Pick<ModelRuntime, 'getModels'> = {
+        getModels: () => modelRegistry.getAll(),
+      };
       credentialProvider = resolveCliModel({
         cliProvider: settings.provider,
         cliModel: settings.model,
         inlineApiKey: true,
-        modelRuntime: { getModels: () => modelRegistry.getAll() } as unknown as ModelRuntime,
+        modelRuntime: modelRuntime as ModelRuntime,
       }).model?.provider;
     } catch (error) {
       const cause = error instanceof Error ? error.message : String(error);
@@ -690,43 +696,169 @@ const BackgroundBashParams = Type.Object({
 interface BackgroundBashJob {
   child: ChildProcess;
   exited: Promise<void>;
+  marker: string;
+  trackedPids: Map<number, string>;
 }
 
-function signalBashGroup(pid: number, signal: NodeJS.Signals | 0): boolean {
-  try {
-    return process.kill(-pid, signal);
-  } catch {
-    return false;
-  }
+interface ProcessEntry {
+  ppid: number;
+  pgid: number;
+  state: string;
+  start: string;
 }
 
-async function hasLiveBashGroupMembers(pid: number): Promise<boolean | undefined> {
-  if (!signalBashGroup(pid, 0)) return false;
+async function readProcessTable(): Promise<Map<number, ProcessEntry> | undefined> {
   try {
-    const { stdout } = await execFileAsync('ps', ['-A', '-o', 'pgid=', '-o', 'stat=']);
-    return stdout.split('\n').some((line) => {
-      const [group, state] = line.trim().split(/\s+/);
-      return Number(group) === pid && state !== undefined && !state.startsWith('Z');
-    });
+    const { stdout } = await execFileAsync('ps', [
+      '-A',
+      '-o',
+      'pid=',
+      '-o',
+      'ppid=',
+      '-o',
+      'pgid=',
+      '-o',
+      'stat=',
+      '-o',
+      'lstart=',
+    ]);
+    const table = new Map<number, ProcessEntry>();
+    for (const line of stdout.split('\n')) {
+      const match = line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.+)$/);
+      if (!match) continue;
+      const [, pid, ppid, pgid, state, start] = match;
+      table.set(Number(pid), {
+        ppid: Number(ppid),
+        pgid: Number(pgid),
+        state: state!,
+        start: start!,
+      });
+    }
+    return table;
   } catch {
     return undefined;
   }
 }
 
-async function stopBackgroundBashJob(job: BackgroundBashJob): Promise<void> {
-  const pid = job.child.pid;
-  if (pid === undefined || !signalBashGroup(pid, 'SIGTERM')) return;
-
-  const deadline = performance.now() + SHUTDOWN_GRACE_MS;
-  let forced = false;
-  while (true) {
-    const hasLiveMembers = await hasLiveBashGroupMembers(pid);
-    if (hasLiveMembers === false || (forced && hasLiveMembers === undefined)) return;
-    if (!forced && performance.now() >= deadline) {
-      if (!signalBashGroup(pid, 'SIGKILL')) return;
-      forced = true;
+async function listBackgroundBashMarkerPids(marker: string): Promise<Set<number> | undefined> {
+  const assignment = `${BACKGROUND_BASH_JOB_ENV}=${marker}`;
+  if (process.platform === 'linux') {
+    try {
+      const pids = new Set<number>();
+      for (const entry of fs.readdirSync('/proc')) {
+        if (!/^\d+$/.test(entry)) continue;
+        let environ: string;
+        let stat: string;
+        try {
+          environ = fs.readFileSync(`/proc/${entry}/environ`, 'utf8');
+          if (!environ.split('\0').includes(assignment)) continue;
+          stat = fs.readFileSync(`/proc/${entry}/stat`, 'utf8');
+        } catch {
+          continue;
+        }
+        const close = stat.lastIndexOf(')');
+        const state = stat.slice(close + 2, close + 3);
+        if (state !== '' && !state.startsWith('Z')) pids.add(Number(entry));
+      }
+      return pids;
+    } catch {
+      return undefined;
     }
-    await delay(BASH_GROUP_POLL_MS);
+  }
+  try {
+    const { stdout } = await execFileAsync(
+      'ps',
+      ['-A', '-E', '-ww', '-o', 'pid=', '-o', 'stat=', '-o', 'command='],
+      { maxBuffer: 64 * 1024 * 1024 },
+    );
+    const pids = new Set<number>();
+    for (const line of stdout.split('\n')) {
+      const match = line.trim().match(/^(\d+)\s+(\S+)\s+(.*)$/);
+      if (!match) continue;
+      const [, pid, state, command] = match;
+      if (state === undefined || state.startsWith('Z')) continue;
+      if (!command?.split(/\s+/).includes(assignment)) continue;
+      pids.add(Number(pid));
+    }
+    return pids;
+  } catch {
+    return undefined;
+  }
+}
+
+function collectBackgroundBashPids(
+  job: BackgroundBashJob,
+  table: Map<number, ProcessEntry>,
+  markerPids: Set<number>,
+): Set<number> {
+  const pids = new Set<number>();
+  const bashPid = job.child.pid;
+  for (const [pid, entry] of table) {
+    if (entry.state.startsWith('Z')) continue;
+    if (job.trackedPids.get(pid) === entry.start) pids.add(pid);
+    if (bashPid !== undefined && entry.pgid === bashPid) pids.add(pid);
+    if (markerPids.has(pid)) pids.add(pid);
+  }
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const [pid, entry] of table) {
+      if (pids.has(pid) || entry.state.startsWith('Z')) continue;
+      if (pids.has(entry.ppid)) {
+        pids.add(pid);
+        changed = true;
+      }
+    }
+  }
+  for (const pid of pids) {
+    const entry = table.get(pid);
+    if (entry) job.trackedPids.set(pid, entry.start);
+  }
+  return pids;
+}
+
+async function hasLiveBackgroundBashDescendants(
+  job: BackgroundBashJob,
+): Promise<boolean | undefined> {
+  const table = await readProcessTable();
+  if (!table) return undefined;
+  const markerPids = await listBackgroundBashMarkerPids(job.marker);
+  if (!markerPids) return undefined;
+  return collectBackgroundBashPids(job, table, markerPids).size > 0;
+}
+
+function signalProcess(pid: number, signal: NodeJS.Signals): boolean {
+  try {
+    return process.kill(pid, signal);
+  } catch {
+    return false;
+  }
+}
+
+async function trackBackgroundBashDescendants(
+  job: BackgroundBashJob,
+  isActive: () => boolean,
+): Promise<void> {
+  while (isActive()) {
+    await delay(BASH_DESCENDANT_POLL_MS, undefined, { ref: false });
+    if (!isActive()) return;
+    const table = await readProcessTable();
+    if (table) collectBackgroundBashPids(job, table, new Set());
+  }
+}
+
+async function stopBackgroundBashJob(job: BackgroundBashJob): Promise<void> {
+  const deadline = performance.now() + SHUTDOWN_GRACE_MS;
+  while (true) {
+    const table = await readProcessTable();
+    if (!table) return;
+    const markerPids = await listBackgroundBashMarkerPids(job.marker);
+    if (!markerPids) return;
+    const pids = collectBackgroundBashPids(job, table, markerPids);
+    if (pids.size === 0) return;
+    const signal = performance.now() >= deadline ? 'SIGKILL' : 'SIGTERM';
+    for (const pid of pids) signalProcess(pid, signal);
+    await delay(BASH_JOB_POLL_MS);
   }
 }
 
@@ -1119,13 +1251,13 @@ export default function (pi: ExtensionAPI) {
   const backgroundBashJobs = new Map<number, BackgroundBashJob>();
   let nextJobId = 1;
 
-  const forgetStoppedBashGroup = async (jobId: number, pid: number) => {
+  const forgetStoppedBashJob = async (jobId: number, job: BackgroundBashJob) => {
     while (backgroundBashJobs.has(jobId)) {
-      if ((await hasLiveBashGroupMembers(pid)) === false) {
+      if ((await hasLiveBackgroundBashDescendants(job)) === false) {
         backgroundBashJobs.delete(jobId);
         return;
       }
-      await delay(EXITED_BASH_GROUP_POLL_MS, undefined, { ref: false });
+      await delay(EXITED_BASH_JOB_POLL_MS, undefined, { ref: false });
     }
   };
 
@@ -1247,8 +1379,10 @@ export default function (pi: ExtensionAPI) {
             writeLogBytes(truncationNotice);
           }
         };
+        const marker = randomUUID();
         const child = spawn('bash', ['-c', params.command], {
           cwd: ctx.cwd,
+          env: { ...process.env, [BACKGROUND_BASH_JOB_ENV]: marker },
           stdio: ['ignore', 'pipe', 'pipe'],
           detached: true,
         });
@@ -1288,8 +1422,9 @@ export default function (pi: ExtensionAPI) {
         const finished = new Promise<string>((resolve) => {
           resolveFinished = resolve;
         });
-        const job = { child, exited };
+        const job = { child, exited, marker, trackedPids: new Map<number, string>() };
         backgroundBashJobs.set(jobId, job);
+        void trackBackgroundBashDescendants(job, () => backgroundBashJobs.has(jobId));
         child.once('spawn', () => {
           launched = true;
           resolveLaunched(true);
@@ -1308,9 +1443,8 @@ export default function (pi: ExtensionAPI) {
             code !== null ? `exited with code ${code}` : `was terminated by signal ${exitSignal}`
           }. Output: ${logPath}`;
           const finish = async () => {
-            const hasLiveMembers =
-              child.pid !== undefined ? await hasLiveBashGroupMembers(child.pid) : false;
-            if (hasLiveMembers === false) {
+            const hasLiveDescendants = await hasLiveBackgroundBashDescendants(job);
+            if (hasLiveDescendants === false) {
               await Promise.race([
                 outputStreamsClosed,
                 delay(BASH_STREAM_CLOSE_GRACE_MS, undefined, { ref: false }),
@@ -1319,7 +1453,7 @@ export default function (pi: ExtensionAPI) {
             }
             resolveFinished(summary);
             if (!backgroundBashJobs.has(jobId)) return;
-            if (child.pid !== undefined) void forgetStoppedBashGroup(jobId, child.pid);
+            void forgetStoppedBashJob(jobId, job);
             if (waitsForExit) return;
             pi.sendMessage(
               { customType: 'background-bash-result', content: summary, display: true },

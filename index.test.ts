@@ -2078,6 +2078,70 @@ for (const bashExitsBeforeShutdown of [false, true]) {
   );
 }
 
+function detachedDescendantCommand(pidFile: string): string {
+  return `node -e 'const { spawn } = require("node:child_process"); const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore" }); child.unref(); require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));'`;
+}
+
+test(
+  'user shutting down the session stops a detached descendant started by a background command after Bash exits',
+  { timeout: 10000 },
+  async (testContext) => {
+    const { bashTool, sent, handlers } = loadExtensionWithBash();
+    const pidFile = path.join(binDir, 'detached-descendant-tui-pid');
+    fs.rmSync(pidFile, { force: true });
+    await bashTool.execute(
+      '1',
+      { command: detachedDescendantCommand(pidFile) },
+      undefined,
+      undefined,
+      ctx,
+    );
+    await waitFor(() => fs.existsSync(pidFile));
+    const detachedPid = Number(fs.readFileSync(pidFile, 'utf8'));
+    testContext.after(() => {
+      try {
+        process.kill(detachedPid, 'SIGKILL');
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+      }
+    });
+    await waitFor(() => sent.length === 1);
+    assert.ok(isProcessRunning(detachedPid), 'detached descendant stopped before shutdown');
+    for (const handler of handlers['session_shutdown'] ?? []) await handler();
+    assert.equal(isProcessRunning(detachedPid), false, 'detached descendant survived shutdown');
+  },
+);
+
+for (const mode of ['print', 'json'] as const) {
+  test(
+    `user shutting down the session in ${mode} mode stops a detached descendant started by a background command`,
+    { timeout: 10000 },
+    async (testContext) => {
+      const { bashTool, handlers } = loadExtensionWithBash();
+      const pidFile = path.join(binDir, `detached-descendant-${mode}-pid`);
+      fs.rmSync(pidFile, { force: true });
+      await bashTool.execute(
+        '1',
+        { command: detachedDescendantCommand(pidFile) },
+        undefined,
+        undefined,
+        { ...ctx, mode },
+      );
+      const detachedPid = Number(fs.readFileSync(pidFile, 'utf8'));
+      testContext.after(() => {
+        try {
+          process.kill(detachedPid, 'SIGKILL');
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+        }
+      });
+      assert.ok(isProcessRunning(detachedPid), 'detached descendant stopped before shutdown');
+      for (const handler of handlers['session_shutdown'] ?? []) await handler();
+      assert.equal(isProcessRunning(detachedPid), false, 'detached descendant survived shutdown');
+    },
+  );
+}
+
 test('passes depth 1 and the default max depth of 2 to a subagent', async () => {
   await loadExtension().tool.execute('1', { task: 'one' }, undefined, undefined, ctx);
   assert.deepEqual(childEnvs(), [{ depth: '1', maxDepth: '2' }]);
