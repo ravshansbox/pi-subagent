@@ -1,11 +1,10 @@
-import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { expect, test } from 'vitest';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
@@ -45,7 +44,10 @@ test('user with an MCP resources-only server gets its resource tools in a subage
   try {
     await once(server, 'listening');
     const address = server.address();
-    assert.ok(address && typeof address !== 'string');
+    if (!address || typeof address === 'string') {
+      throw new Error('expected a TCP server address');
+    }
+    expect(address.port).toBeTypeOf('number');
     await writeFile(
       join(directory, 'models.json'),
       JSON.stringify({
@@ -148,14 +150,12 @@ export default function (pi) {
     await parent;
     const parentTools = JSON.parse(await readFile(join(directory, 'tools-0.json'), 'utf8'));
     const childTools = JSON.parse(await readFile(join(directory, 'tools-1.json'), 'utf8'));
-    assert.deepEqual(
+    expect(
       parentTools.reachable.filter((name: string) => resourceTools.includes(name)).sort(),
-      resourceTools,
-    );
-    assert.deepEqual(
+    ).toStrictEqual(resourceTools);
+    expect(
       childTools.reachable.filter((name: string) => resourceTools.includes(name)).sort(),
-      resourceTools,
-    );
+    ).toStrictEqual(resourceTools);
   } finally {
     server.closeAllConnections();
     server.close();

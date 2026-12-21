@@ -1,9 +1,8 @@
-import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { test } from 'node:test';
+import { expect, test } from 'vitest';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import extension from './index.ts';
 
@@ -25,7 +24,7 @@ function setupBackgroundBash(settings: Record<string, unknown>) {
   } as unknown as ExtensionAPI;
   extension(pi);
   const bashTool = tools.get('background_bash');
-  assert.ok(bashTool);
+  expect(bashTool).toBeTruthy();
   return { bashTool, handlers, sent };
 }
 
@@ -99,11 +98,11 @@ test(
         undefined,
         ctx,
       );
-      assert.equal(result.isError, undefined, result.content[0]?.text);
+      expect(result.isError, result.content[0]?.text).toBe(undefined);
       const match = (result.content[0]?.text ?? '').match(/Output is logged at (.*)\.$/);
-      assert.ok(match, result.content[0]?.text);
+      expect(match).toBeTruthy();
       const log = await waitForLog(match[1]!, 'from-configured-shell');
-      assert.equal(log, 'from-configured-shell\n');
+      expect(log).toBe('from-configured-shell\n');
       for (const handler of handlers['session_shutdown'] ?? []) await handler();
     } finally {
       process.env['PATH'] = previousPath;
@@ -136,11 +135,11 @@ test(
         undefined,
         ctx,
       );
-      assert.equal(result.isError, undefined, result.content[0]?.text);
+      expect(result.isError, result.content[0]?.text).toBe(undefined);
       const match = (result.content[0]?.text ?? '').match(/Output is logged at (.*)\.$/);
-      assert.ok(match, result.content[0]?.text);
+      expect(match).toBeTruthy();
       const log = await waitForLog(match[1]!, 'from-prefix');
-      assert.equal(log, 'from-prefix\n');
+      expect(log).toBe('from-prefix\n');
       for (const handler of handlers['session_shutdown'] ?? []) await handler();
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
@@ -176,14 +175,13 @@ test(
         undefined,
         ctx,
       );
-      assert.equal(result.isError, undefined, result.content[0]?.text);
+      expect(result.isError, result.content[0]?.text).toBe(undefined);
       childPid = await waitForPid(childPidFile);
-      assert.ok(isProcessRunning(childPid), 'child not running before shutdown');
+      expect(isProcessRunning(childPid)).toBeTruthy();
       for (const handler of handlers['session_shutdown'] ?? []) await handler();
-      assert.equal(isProcessRunning(childPid), false, 'child survived session shutdown');
-      assert.equal(sent.length, 0);
-      assert.equal(
-        fs.readFileSync(path.join(directory, 'marker'), 'utf8'),
+      expect(isProcessRunning(childPid), 'child survived session shutdown').toBe(false);
+      expect(sent.length).toBe(0);
+      expect(fs.readFileSync(path.join(directory, 'marker'), 'utf8')).toBe(
         'from-configured-shell\n',
       );
     } finally {

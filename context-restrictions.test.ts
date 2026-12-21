@@ -1,11 +1,10 @@
-import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { expect, test } from 'vitest';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
@@ -50,7 +49,10 @@ test(
     try {
       await once(server, 'listening');
       const address = server.address();
-      assert.ok(address && typeof address !== 'string');
+      if (!address || typeof address === 'string') {
+        throw new Error('expected a TCP server address');
+      }
+      expect(address.port).toBeTypeOf('number');
       await writeFile(
         join(directory, 'models.json'),
         JSON.stringify({
@@ -132,18 +134,16 @@ export default function (pi) {
         JSON.parse(await readFile(join(directory, 'prompt-0.json'), 'utf8')).systemPrompt as string,
         JSON.parse(await readFile(join(directory, 'prompt-1.json'), 'utf8')).systemPrompt as string,
       ];
-      assert.equal(prompts[0]?.includes('DISABLED_CONTEXT_MARKER'), false);
-      assert.equal(prompts[0]?.includes('DISABLED_SKILL_MARKER'), false);
-      assert.equal(
+      expect(prompts[0]?.includes('DISABLED_CONTEXT_MARKER')).toBe(false);
+      expect(prompts[0]?.includes('DISABLED_SKILL_MARKER')).toBe(false);
+      expect(
         prompts[1]?.includes('DISABLED_CONTEXT_MARKER'),
-        false,
         'subagent loaded a context file disabled in the parent',
-      );
-      assert.equal(
+      ).toBe(false);
+      expect(
         prompts[1]?.includes('DISABLED_SKILL_MARKER'),
-        false,
         'subagent loaded a skill disabled in the parent',
-      );
+      ).toBe(false);
     } finally {
       server.closeAllConnections();
       server.close();

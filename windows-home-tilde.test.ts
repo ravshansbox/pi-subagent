@@ -1,8 +1,7 @@
-import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { test } from 'node:test';
+import { expect, test } from 'vitest';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import extension from './index.ts';
 
@@ -67,8 +66,8 @@ process.stdout.write(JSON.stringify({ type: 'message_end', message }) + '\\n');
           thinkingLevel: 'off',
           isProjectTrusted: () => true,
         });
-      assert.equal(result.isError, undefined, result.content[0]?.text);
-      assert.equal(fs.readFileSync(cwdFile, 'utf8').trim(), fs.realpathSync(project));
+      expect(result.isError, result.content[0]?.text).toBe(undefined);
+      expect(fs.readFileSync(cwdFile, 'utf8').trim()).toBe(fs.realpathSync(project));
     } finally {
       process.argv = previousArgv;
       if (platformDescriptor) Object.defineProperty(process, 'platform', platformDescriptor);

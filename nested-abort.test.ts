@@ -1,9 +1,8 @@
-import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { test } from 'node:test';
+import { expect, test } from 'vitest';
 import { pathToFileURL } from 'node:url';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import extension from './index.ts';
@@ -106,8 +105,8 @@ if (depth === 2) {
     const descendantPid = await waitForPid(pidFile);
     try {
       controller.abort();
-      await assert.rejects(run, /aborted/);
-      assert.equal(isProcessRunning(descendantPid), false, 'nested descendant survived abort');
+      await expect(run).rejects.toThrow(/aborted/);
+      expect(isProcessRunning(descendantPid), 'nested descendant survived abort').toBe(false);
     } finally {
       killPid(descendantPid);
     }
@@ -186,12 +185,12 @@ if (depth === 2) {
       isProjectTrusted: () => true,
     };
     const result = await tool.execute('1', { task: 'outer' }, undefined, undefined, ctx);
-    assert.equal(result.isError, undefined);
+    expect(result.isError).toBe(undefined);
     const ancestorPid = await waitForPid(ancestorPidFile);
     const innerPid = await waitForPid(innerPidFile);
     try {
-      assert.equal(isProcessRunning(innerPid), false, 'inner descendant survived abort');
-      assert.equal(isProcessRunning(ancestorPid), true, 'ancestor process was signalled');
+      expect(isProcessRunning(innerPid), 'inner descendant survived abort').toBe(false);
+      expect(isProcessRunning(ancestorPid), 'ancestor process was signalled').toBe(true);
     } finally {
       for (const pid of [ancestorPid, innerPid]) killPid(pid);
     }

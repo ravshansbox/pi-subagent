@@ -1,11 +1,10 @@
-import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { expect, test } from 'vitest';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
@@ -58,7 +57,10 @@ async function delegate(
   try {
     await once(server, 'listening');
     const address = server.address();
-    assert.ok(address && typeof address !== 'string');
+    if (!address || typeof address === 'string') {
+      throw new Error('expected a TCP server address');
+    }
+    expect(address.port).toBeTypeOf('number');
     const provider = {
       baseUrl: `http://127.0.0.1:${address.port}`,
       api: 'openai-completions',
@@ -134,12 +136,11 @@ export default function (pi) {
       .split('\n')
       .map((line) => line && JSON.parse(line))
       .find((event) => event?.type === 'tool_execution_end' && event.toolName === 'subagent');
-    assert.equal(
+    expect(
       delegation?.result?.details?.results?.[0]?.exitCode,
-      0,
       JSON.stringify(delegation?.result?.content),
-    );
-    assert.equal(delegation?.result?.content?.[0]?.text, 'Done');
+    ).toBe(0);
+    expect(delegation?.result?.content?.[0]?.text).toBe('Done');
     const childTools = JSON.parse(
       await readFile(join(directory, subagentCwd, 'tools-1.json'), 'utf8'),
     );
@@ -156,18 +157,12 @@ export default function (pi) {
 
 test('user who limits Pi to read-only tools gets a subagent without write tools', async () => {
   const { active: childTools } = await delegate(['--tools', 'read,grep,find,ls,subagent']);
-  assert.deepEqual(
-    childTools.filter((name) => writeTools.includes(name)),
-    [],
-  );
+  expect(childTools.filter((name) => writeTools.includes(name))).toStrictEqual([]);
 });
 
 test('user with the default tools gets a subagent with bash, edit and write', async () => {
   const { active: childTools } = await delegate([]);
-  assert.deepEqual(
-    childTools.filter((name) => writeTools.includes(name)),
-    writeTools,
-  );
+  expect(childTools.filter((name) => writeTools.includes(name))).toStrictEqual(writeTools);
 });
 
 test('user with one direct MCP tool gets a subagent that can still reach the other MCP tools', async () => {
@@ -186,7 +181,7 @@ test('user with one direct MCP tool gets a subagent that can still reach the oth
       }),
     );
   });
-  assert.deepEqual(reachable.filter((name) => name.startsWith('mcp__')).sort(), [
+  expect(reachable.filter((name) => name.startsWith('mcp__')).sort()).toStrictEqual([
     'mcp__docs__fetch',
     'mcp__docs__search',
   ]);
@@ -208,10 +203,7 @@ test('user who removes MCP tools from Pi gets a subagent without MCP tools', asy
       }),
     );
   });
-  assert.deepEqual(
-    reachable.filter((name) => name.startsWith('mcp__')),
-    [],
-  );
+  expect(reachable.filter((name) => name.startsWith('mcp__'))).toStrictEqual([]);
 });
 
 test('user who excludes MCP tools gets a subagent without server tools when the server also has resources', async () => {
@@ -254,15 +246,13 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     'models.json',
     { waitFor: "name === 'list_mcp_resources'", readParent: true },
   );
-  assert.deepEqual(
-    parentReachable?.filter((name) => resourceTools.includes(name)).sort(),
+  expect(parentReachable?.filter((name) => resourceTools.includes(name)).sort()).toStrictEqual(
     resourceTools,
   );
-  assert.deepEqual(
-    reachable.filter((name) => name.startsWith('mcp__')),
-    [],
+  expect(reachable.filter((name) => name.startsWith('mcp__'))).toStrictEqual([]);
+  expect(reachable.filter((name) => resourceTools.includes(name)).sort()).toStrictEqual(
+    resourceTools,
   );
-  assert.deepEqual(reachable.filter((name) => resourceTools.includes(name)).sort(), resourceTools);
 });
 
 const greetTool = `export default function (pi) {
@@ -281,7 +271,7 @@ test('user who loads a tool extension with -e gets a subagent that can use that 
   const { active: childTools } = await delegate(['-e', 'greet-tool.ts'], async (directory) => {
     await writeFile(join(directory, 'greet-tool.ts'), greetTool);
   });
-  assert.ok(childTools.includes('greet'), `child tools: ${childTools.join(', ')}`);
+  expect(childTools.includes('greet')).toBeTruthy();
 });
 
 test('user who loads a tool extension with -e gets a subagent in another directory that can use that tool', async () => {
@@ -293,7 +283,7 @@ test('user who loads a tool extension with -e gets a subagent in another directo
     },
     'elsewhere',
   );
-  assert.ok(childTools.includes('greet'), `child tools: ${childTools.join(', ')}`);
+  expect(childTools.includes('greet')).toBeTruthy();
 });
 
 test(
@@ -308,7 +298,7 @@ test(
       },
       'elsewhere',
     );
-    assert.ok(childTools.includes('greet'), `child tools: ${childTools.join(', ')}`);
+    expect(childTools.includes('greet')).toBeTruthy();
   },
 );
 
@@ -323,7 +313,7 @@ test('user who explicitly loads a project extension gets its tool in a subagent 
     },
     'elsewhere',
   );
-  assert.ok(childTools.includes('greet'), `child tools: ${childTools.join(', ')}`);
+  expect(childTools.includes('greet')).toBeTruthy();
 });
 
 test('user who loads a provider-only extension with -e gets a reply from a subagent using that provider', async () => {

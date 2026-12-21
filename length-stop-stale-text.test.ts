@@ -1,8 +1,7 @@
-import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { test } from 'node:test';
+import { expect, test } from 'vitest';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import extension from './index.ts';
 
@@ -97,12 +96,11 @@ test('user running a length-stopped subagent whose last reply has no text sees t
       errorMessage: 'response cut off',
     },
   ]);
-  assert.equal(result.isError, true);
-  assert.equal(
+  expect(result.isError).toBe(true);
+  expect(
     result.content[0]?.text,
-    'Agent length: response cut off',
     'a stale earlier reply must not be reported as partial output or hide the error',
-  );
+  ).toBe('Agent length: response cut off');
 });
 
 test('user running a successful subagent whose last reply has no text sees no output instead of an earlier reply', async () => {
@@ -115,10 +113,9 @@ test('user running a successful subagent whose last reply has no text sees no ou
       stopReason: 'stop',
     },
   ]);
-  assert.ok(!result.isError);
-  assert.equal(
+  expect(!result.isError).toBeTruthy();
+  expect(
     result.content[0]?.text,
-    '(no output)',
     'a stale earlier reply must not be reported as the final output',
-  );
+  ).toBe('(no output)');
 });

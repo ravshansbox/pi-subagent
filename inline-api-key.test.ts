@@ -1,11 +1,10 @@
-import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { expect, test } from 'vitest';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
@@ -48,7 +47,10 @@ async function delegate(override: Record<string, string> = {}, managedInstall = 
   try {
     await once(server, 'listening');
     const address = server.address();
-    assert.ok(address && typeof address !== 'string');
+    if (!address || typeof address === 'string') {
+      throw new Error('expected a TCP server address');
+    }
+    expect(address.port).toBeTypeOf('number');
     const baseUrl = `http://127.0.0.1:${address.port}`;
     await writeFile(
       join(directory, 'models.json'),
@@ -138,14 +140,14 @@ export default function (pi) {
     );
     parent.child.stdin?.end();
     const { stdout, stderr } = await parent;
-    assert.equal(requests[0]?.authorization, `Bearer ${inlineKey}`, 'the parent authenticated');
+    expect(requests[0]?.authorization, 'the parent authenticated').toBe(`Bearer ${inlineKey}`);
     const result = stdout
       .split('\n')
       .filter(Boolean)
       .map((line) => JSON.parse(line))
       .find((event) => event.type === 'tool_execution_end' && event.toolName === 'subagent');
-    assert.ok(result, stdout);
-    assert.equal(result.result.content[0].text, 'Hello from the model', stderr);
+    expect(result).toBeTruthy();
+    expect(result.result.content[0].text, stderr).toBe('Hello from the model');
     const childArgs = await readFile(join(directory, 'child-args.json'), 'utf8');
     const savedCredentials = await readFile(join(directory, 'auth.json'), 'utf8').catch(
       (error: NodeJS.ErrnoException) => {
@@ -154,7 +156,7 @@ export default function (pi) {
       },
     );
     for (const text of [stdout, stderr, childArgs, savedCredentials]) {
-      assert.ok(!text.includes(inlineKey), 'the inline key was not exposed');
+      expect(!text.includes(inlineKey)).toBeTruthy();
     }
     return requests[1];
   } finally {
@@ -165,35 +167,35 @@ export default function (pi) {
 }
 
 test('user delegating with an inline API key receives the subagent reply', async () => {
-  assert.deepEqual(await delegate(), {
+  expect(await delegate()).toStrictEqual({
     url: '/original/chat/completions',
     authorization: `Bearer ${inlineKey}`,
   });
 });
 
 test('user delegating from a managed installation receives the subagent reply with the inline key', async () => {
-  assert.deepEqual(await delegate({}, true), {
+  expect(await delegate({}, true)).toStrictEqual({
     url: '/original/chat/completions',
     authorization: `Bearer ${inlineKey}`,
   });
 });
 
 test('user delegating with an upper-case provider override receives the subagent reply with the inline key', async () => {
-  assert.deepEqual(await delegate({ provider: 'TEST-PROVIDER', model: 'test-model' }), {
+  expect(await delegate({ provider: 'TEST-PROVIDER', model: 'test-model' })).toStrictEqual({
     url: '/original/chat/completions',
     authorization: `Bearer ${inlineKey}`,
   });
 });
 
 test('user delegating to another provider receives a reply using only that provider’s key', async () => {
-  assert.deepEqual(await delegate({ provider: 'other-provider', model: 'test-model' }), {
+  expect(await delegate({ provider: 'other-provider', model: 'test-model' })).toStrictEqual({
     url: '/other/chat/completions',
     authorization: 'Bearer test-other-key',
   });
 });
 
 test('user delegating to a provider whose name differs only in case receives a reply using only that provider’s key', async () => {
-  assert.deepEqual(await delegate({ provider: 'TEST-PROVIDER', model: 'distinct-model' }), {
+  expect(await delegate({ provider: 'TEST-PROVIDER', model: 'distinct-model' })).toStrictEqual({
     url: '/distinct/chat/completions',
     authorization: 'Bearer test-other-key',
   });

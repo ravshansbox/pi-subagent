@@ -1,8 +1,7 @@
-import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { test } from 'node:test';
+import { expect, test } from 'vitest';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import extension from './index.ts';
 
@@ -96,8 +95,8 @@ test('user delegating to a symlink of the parent cwd keeps the parent trust deci
     parentCwd: projectDir,
     cwd: symlinkDir,
   }));
-  assert.equal(result.isError, undefined, result.content[0]?.text);
-  assert.ok(args.includes('--approve'), `child args did not carry trust: ${args.join(' ')}`);
+  expect(result.isError, result.content[0]?.text).toBe(undefined);
+  expect(args.includes('--approve')).toBeTruthy();
 });
 
 test('user delegating to a symlink of the parent cwd keeps a denied trust decision', async () => {
@@ -105,8 +104,8 @@ test('user delegating to a symlink of the parent cwd keeps a denied trust decisi
     ({ projectDir, symlinkDir }) => ({ parentCwd: projectDir, cwd: symlinkDir }),
     false,
   );
-  assert.equal(result.isError, undefined, result.content[0]?.text);
-  assert.ok(args.includes('--no-approve'), `child args did not deny trust: ${args.join(' ')}`);
+  expect(result.isError, result.content[0]?.text).toBe(undefined);
+  expect(args.includes('--no-approve')).toBeTruthy();
 });
 
 test(
@@ -117,8 +116,8 @@ test(
       parentCwd: projectDir,
       cwd: path.join(root, 'PROJECT'),
     }));
-    assert.equal(result.isError, undefined, result.content[0]?.text);
-    assert.ok(args.includes('--approve'), `child args did not carry trust: ${args.join(' ')}`);
+    expect(result.isError, result.content[0]?.text).toBe(undefined);
+    expect(args.includes('--approve')).toBeTruthy();
   },
 );
 
@@ -133,8 +132,8 @@ test(
       }),
       false,
     );
-    assert.equal(result.isError, undefined, result.content[0]?.text);
-    assert.ok(args.includes('--no-approve'), `child args did not deny trust: ${args.join(' ')}`);
+    expect(result.isError, result.content[0]?.text).toBe(undefined);
+    expect(args.includes('--no-approve')).toBeTruthy();
   },
 );
 
@@ -143,9 +142,9 @@ test('user delegating to a different directory does not carry the parent trust d
     parentCwd: projectDir,
     cwd: otherDir,
   }));
-  assert.equal(result.isError, undefined, result.content[0]?.text);
-  assert.ok(!args.includes('--approve'));
-  assert.ok(!args.includes('--no-approve'));
+  expect(result.isError, result.content[0]?.text).toBe(undefined);
+  expect(!args.includes('--approve')).toBeTruthy();
+  expect(!args.includes('--no-approve')).toBeTruthy();
 });
 
 test('user delegating from a missing directory does not carry the parent trust decision', async () => {
@@ -153,7 +152,7 @@ test('user delegating from a missing directory does not carry the parent trust d
     parentCwd: path.join(root, 'missing'),
     cwd: otherDir,
   }));
-  assert.equal(result.isError, undefined, result.content[0]?.text);
-  assert.ok(!args.includes('--approve'));
-  assert.ok(!args.includes('--no-approve'));
+  expect(result.isError, result.content[0]?.text).toBe(undefined);
+  expect(!args.includes('--approve')).toBeTruthy();
+  expect(!args.includes('--no-approve')).toBeTruthy();
 });

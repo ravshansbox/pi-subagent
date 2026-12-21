@@ -1,9 +1,8 @@
-import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { test } from 'node:test';
+import { expect, test } from 'vitest';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import extension from './index.ts';
 
@@ -19,7 +18,7 @@ async function waitForPid(file: string): Promise<number> {
     if (/^[1-9]\d*$/.test(text)) return Number(text);
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
-  assert.fail(`${path.basename(file)} not written`);
+  expect.fail(`${path.basename(file)} not written`);
 }
 
 function createMockPi(root: string, binDir: string, projectDir: string, sleepPidFile: string) {
@@ -153,7 +152,7 @@ test(
     } as unknown as ExtensionAPI;
     extension(pi);
     const bashTool = tools.get('background_bash');
-    assert.ok(bashTool);
+    expect(bashTool).toBeTruthy();
     const ctx = {
       cwd: dir,
       hasUI: false,
@@ -170,18 +169,16 @@ test(
       undefined,
       ctx,
     );
-    assert.equal(result.isError, undefined, JSON.stringify(result.content));
+    expect(result.isError, JSON.stringify(result.content)).toBe(undefined);
     const sleepPid = await waitForPid(pidFile);
     for (let i = 0; i < 200 && sent.length === 0; i++)
       await new Promise((resolve) => setTimeout(resolve, 20));
-    assert.ok(sent.length > 0, 'completion notice not sent');
+    expect(sent.length > 0).toBeTruthy();
     try {
-      assert.equal(isProcessRunning(sleepPid), true, 'sleep should be running before shutdown');
+      expect(isProcessRunning(sleepPid), 'sleep should be running before shutdown').toBe(true);
       for (const handler of handlers['session_shutdown'] ?? []) await handler();
-      assert.equal(
-        isProcessRunning(sleepPid),
+      expect(isProcessRunning(sleepPid), 'detached /bin/sleep survived session shutdown').toBe(
         false,
-        'detached /bin/sleep survived session shutdown',
       );
     } finally {
       try {
@@ -212,14 +209,13 @@ test(
         );
       await waitForPid(piPidFile);
       const sleepPid = await waitForPid(sleepPidFile);
-      assert.equal(isProcessRunning(sleepPid), true, 'sleep should be running before abort');
+      expect(isProcessRunning(sleepPid), 'sleep should be running before abort').toBe(true);
       controller.abort();
-      await assert.rejects(run, /aborted/);
-      assert.equal(
+      await expect(run).rejects.toThrow(/aborted/);
+      expect(
         isProcessRunning(sleepPid),
-        false,
         'detached /bin/sleep started by subagent survived abort',
-      );
+      ).toBe(false);
     });
   },
 );
@@ -239,16 +235,15 @@ test(
           undefined,
           makeSubagentContext(projectDir),
         );
-      assert.match(result.content[0]?.text ?? '', /^Started background subagent job 1\./);
+      expect(result.content[0]?.text ?? '').toMatch(/^Started background subagent job 1\./);
       await waitForPid(piPidFile);
       const sleepPid = await waitForPid(sleepPidFile);
-      assert.equal(isProcessRunning(sleepPid), true, 'sleep should be running before shutdown');
+      expect(isProcessRunning(sleepPid), 'sleep should be running before shutdown').toBe(true);
       for (const handler of handlers['session_shutdown'] ?? []) await handler();
-      assert.equal(
+      expect(
         isProcessRunning(sleepPid),
-        false,
         'detached /bin/sleep started by background subagent survived session shutdown',
-      );
+      ).toBe(false);
     });
   },
 );

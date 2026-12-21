@@ -1,9 +1,8 @@
-import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { test } from 'node:test';
+import { expect, test } from 'vitest';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import extension from './index.ts';
 
@@ -22,7 +21,7 @@ function setupBackgroundBash() {
   } as unknown as ExtensionAPI;
   extension(pi);
   const bashTool = tools.get('background_bash');
-  assert.ok(bashTool);
+  expect(bashTool).toBeTruthy();
   return { bashTool, handlers };
 }
 
@@ -75,20 +74,19 @@ test(
         undefined,
         ctx,
       );
-      assert.equal(result.isError, undefined, result.content[0]?.text);
+      expect(result.isError, result.content[0]?.text).toBe(undefined);
       const match = (result.content[0]?.text ?? '').match(/\(pid (\d+)\)/);
-      assert.ok(match, result.content[0]?.text);
+      expect(match).toBeTruthy();
       returnedPid = Number(match[1]);
       childPid = await waitForPid(childPidFile);
-      assert.equal(isProcessRunning(childPid), true, 'the command did not start');
+      expect(isProcessRunning(childPid), 'the command did not start').toBe(true);
       process.kill(returnedPid, 'SIGTERM');
       for (let attempt = 0; attempt < 100 && isProcessRunning(childPid); attempt++)
         await new Promise((resolve) => setTimeout(resolve, 20));
-      assert.equal(
+      expect(
         isProcessRunning(childPid),
-        false,
         'the command survived when the user stopped the returned pid',
-      );
+      ).toBe(false);
     } finally {
       for (const pid of [childPid, returnedPid])
         if (pid !== undefined) {
@@ -120,8 +118,8 @@ test(
     };
     try {
       const result = await bashTool.execute('1', { command: '   \n' }, undefined, undefined, ctx);
-      assert.equal(result.isError, undefined, result.content[0]?.text);
-      assert.match(result.content[0]?.text ?? '', /exited with code 0\./);
+      expect(result.isError, result.content[0]?.text).toBe(undefined);
+      expect(result.content[0]?.text ?? '').toMatch(/exited with code 0\./);
     } finally {
       for (const handler of handlers['session_shutdown'] ?? []) await handler();
       fs.rmSync(directory, { recursive: true, force: true });
@@ -156,20 +154,19 @@ test(
         undefined,
         ctx,
       );
-      assert.equal(result.isError, undefined, result.content[0]?.text);
+      expect(result.isError, result.content[0]?.text).toBe(undefined);
       const match = (result.content[0]?.text ?? '').match(/\(pid (\d+)\)/);
-      assert.ok(match, result.content[0]?.text);
+      expect(match).toBeTruthy();
       returnedPid = Number(match[1]);
       childPid = await waitForPid(childPidFile);
-      assert.equal(isProcessRunning(childPid), true, 'the command did not start');
+      expect(isProcessRunning(childPid), 'the command did not start').toBe(true);
       process.kill(returnedPid, 'SIGINT');
       for (let attempt = 0; attempt < 100 && isProcessRunning(childPid); attempt++)
         await new Promise((resolve) => setTimeout(resolve, 20));
-      assert.equal(
+      expect(
         isProcessRunning(childPid),
-        false,
         'the command survived when the user sent SIGINT to the returned pid',
-      );
+      ).toBe(false);
     } finally {
       for (const pid of [childPid, returnedPid])
         if (pid !== undefined) {

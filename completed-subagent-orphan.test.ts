@@ -1,9 +1,8 @@
-import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { test } from 'node:test';
+import { expect, test } from 'vitest';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import extension from './index.ts';
 
@@ -19,7 +18,7 @@ async function waitForPid(file: string): Promise<number> {
     if (/^[1-9]\d*$/.test(text)) return Number(text);
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
-  assert.fail(`${path.basename(file)} not written`);
+  expect.fail(`${path.basename(file)} not written`);
 }
 
 test(
@@ -100,20 +99,15 @@ setTimeout(() => {
       const result = await tools
         .get('subagent')
         .execute('1', { task: 'start the server' }, undefined, undefined, ctx);
-      assert.equal(result.isError, undefined, JSON.stringify(result.content));
+      expect(result.isError, JSON.stringify(result.content)).toBe(undefined);
       const sleepPid = await waitForPid(sleepPidFile);
       try {
-        assert.equal(
-          isProcessRunning(sleepPid),
-          true,
-          'sleep should be running after the subagent',
-        );
+        expect(isProcessRunning(sleepPid), 'sleep should be running after the subagent').toBe(true);
         for (const handler of handlers['session_shutdown'] ?? []) await handler();
-        assert.equal(
+        expect(
           isProcessRunning(sleepPid),
-          false,
           'a process started by a completed subagent survived session shutdown',
-        );
+        ).toBe(false);
       } finally {
         try {
           process.kill(sleepPid, 'SIGKILL');

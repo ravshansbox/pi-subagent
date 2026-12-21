@@ -1,8 +1,7 @@
-import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { test } from 'node:test';
+import { expect, test } from 'vitest';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import extension from './index.ts';
 
@@ -41,19 +40,18 @@ test(
           thinkingLevel: 'off',
           isProjectTrusted: () => true,
         });
-      assert.equal(result.isError, undefined, result.content[0]?.text);
+      expect(result.isError, result.content[0]?.text).toBe(undefined);
       for (let attempt = 0; attempt < 100 && sent.length === 0; attempt++)
         await new Promise((resolve) => setTimeout(resolve, 20));
-      assert.equal(sent.length, 1, 'completion notice was not sent');
+      expect(sent.length, 'completion notice was not sent').toBe(1);
       const shellRecords = () =>
         fs.readdirSync(root).filter((name) => name.startsWith('pi-subagent-shells-'));
       for (let attempt = 0; attempt < 125 && shellRecords().length > 0; attempt++)
         await new Promise((resolve) => setTimeout(resolve, 20));
-      assert.deepEqual(
+      expect(
         shellRecords(),
-        [],
         'completed background job kept its shell record temp directory',
-      );
+      ).toStrictEqual([]);
     } finally {
       process.env['PATH'] = previousPath;
       if (previousTmpdir === undefined) delete process.env['TMPDIR'];

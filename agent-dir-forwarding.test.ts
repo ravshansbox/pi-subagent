@@ -1,11 +1,10 @@
-import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { expect, test } from 'vitest';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
@@ -50,7 +49,10 @@ test(
     try {
       await once(server, 'listening');
       const address = server.address();
-      assert.ok(address && typeof address !== 'string');
+      if (!address || typeof address === 'string') {
+        throw new Error('expected a TCP server address');
+      }
+      expect(address.port).toBeTypeOf('number');
       await mkdir(join(directory, 'agent'));
       await mkdir(join(directory, 'child'));
       await writeFile(
@@ -114,8 +116,8 @@ test(
         .filter(Boolean)
         .map((line) => JSON.parse(line))
         .find((event) => event.type === 'tool_execution_end' && event.toolName === 'subagent');
-      assert.ok(result, stdout);
-      assert.equal(result.result.content[0].text, 'Done');
+      expect(result).toBeTruthy();
+      expect(result.result.content[0].text).toBe('Done');
     } finally {
       server.closeAllConnections();
       server.close();

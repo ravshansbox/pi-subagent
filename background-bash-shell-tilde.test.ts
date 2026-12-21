@@ -1,8 +1,7 @@
-import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { test } from 'node:test';
+import { expect, test } from 'vitest';
 import { pathToFileURL } from 'node:url';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import extension from './index.ts';
@@ -22,7 +21,7 @@ function setupBackgroundBash(settings: Record<string, unknown>) {
   } as unknown as ExtensionAPI;
   extension(pi);
   const bashTool = tools.get('background_bash');
-  assert.ok(bashTool);
+  expect(bashTool).toBeTruthy();
   return { bashTool, handlers };
 }
 
@@ -67,11 +66,11 @@ async function runBackgroundBashWithShell(shellPath: string, home: string) {
       undefined,
       ctx,
     );
-    assert.equal(result.isError, undefined, result.content[0]?.text);
+    expect(result.isError, result.content[0]?.text).toBe(undefined);
     const match = (result.content[0]?.text ?? '').match(/Output is logged at (.*)\.$/);
-    assert.ok(match, result.content[0]?.text);
+    expect(match).toBeTruthy();
     const log = await waitForLog(match[1]!, 'from-configured-shell');
-    assert.equal(log, 'from-configured-shell\n');
+    expect(log).toBe('from-configured-shell\n');
     for (const handler of handlers['session_shutdown'] ?? []) await handler();
   } finally {
     process.env['HOME'] = previousHome;

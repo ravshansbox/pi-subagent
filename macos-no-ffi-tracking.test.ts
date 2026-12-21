@@ -1,7 +1,8 @@
-import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { test } from 'node:test';
+import { expect, test } from 'vitest';
+
+const vitest = fileURLToPath(new URL('./node_modules/vitest/vitest.mjs', import.meta.url));
 
 test(
   'user on macOS without node:ffi aborting or shutting down still stops detached system binaries',
@@ -11,15 +12,15 @@ test(
       process.execPath,
       [
         '--no-experimental-ffi',
-        '--test',
+        vitest,
+        'run',
         fileURLToPath(new URL('./detached-system-binary.test.ts', import.meta.url)),
       ],
       {
         encoding: 'utf8',
-        env: { ...process.env, NODE_TEST_CONTEXT: undefined },
       },
     );
-    assert.equal(result.status, 0, result.stdout + result.stderr);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
   },
 );
 
@@ -31,14 +32,14 @@ test(
       process.execPath,
       [
         '--no-experimental-ffi',
-        '--test',
+        vitest,
+        'run',
         fileURLToPath(new URL('./stop-without-ps.test.ts', import.meta.url)),
       ],
       {
         encoding: 'utf8',
-        env: { ...process.env, NODE_TEST_CONTEXT: undefined },
       },
     );
-    assert.equal(result.status, 0, result.stdout + result.stderr);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
   },
 );

@@ -1,8 +1,7 @@
-import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { test } from 'node:test';
+import { expect, test } from 'vitest';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import extension from './index.ts';
 
@@ -78,7 +77,7 @@ setInterval(() => {}, 1000);
     } as unknown as ExtensionAPI;
     extension(pi);
     const tool = tools.get('subagent');
-    assert.ok(tool);
+    expect(tool).toBeTruthy();
     const controller = new AbortController();
     const ctx = {
       cwd: projectDir,
@@ -91,16 +90,15 @@ setInterval(() => {}, 1000);
     const run = tool.execute('1', { task: 'hang' }, controller.signal, undefined, ctx);
     pid = await waitForPid(pidFile);
     controller.abort();
-    await assert.rejects(
+    await expect(
       Promise.race([
         run,
         new Promise((_resolve, reject) =>
           setTimeout(() => reject(new Error('abort did not finish')), 1000),
         ),
       ]),
-      /aborted/,
-    );
-    assert.equal(isProcessRunning(pid), false, 'the subagent process survived the abort');
+    ).rejects.toThrow(/aborted/);
+    expect(isProcessRunning(pid), 'the subagent process survived the abort').toBe(false);
     await run.catch(() => {});
   } finally {
     process.env['PATH'] = previousPath;
@@ -199,7 +197,7 @@ setInterval(() => {}, 1000);
           undefined,
           makeContext(projectDir),
         );
-      assert.match(result.content[0]?.text ?? '', /^Started background subagent job 1\./);
+      expect(result.content[0]?.text ?? '').toMatch(/^Started background subagent job 1\./);
       pid = await waitForPid(pidFile);
       await Promise.race([
         Promise.all((handlers['session_shutdown'] ?? []).map((handler) => handler())),
@@ -207,7 +205,7 @@ setInterval(() => {}, 1000);
           setTimeout(() => reject(new Error('shutdown did not finish')), 2000),
         ),
       ]);
-      assert.equal(isProcessRunning(pid), false, 'the subagent process survived shutdown');
+      expect(isProcessRunning(pid), 'the subagent process survived shutdown').toBe(false);
     } finally {
       process.env['PATH'] = previousPath;
       if (previousArgv1 === undefined) delete process.argv[1];
@@ -247,8 +245,8 @@ test(
           setTimeout(() => reject(new Error('shutdown did not finish')), 2000),
         ),
       ]);
-      assert.equal(isProcessRunning(pid), false, 'the background command survived shutdown');
-      assert.equal(sent.length, 0);
+      expect(isProcessRunning(pid), 'the background command survived shutdown').toBe(false);
+      expect(sent.length).toBe(0);
     } finally {
       process.env['PATH'] = previousPath;
       if (previousArgv1 === undefined) delete process.argv[1];

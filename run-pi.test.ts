@@ -1,9 +1,8 @@
-import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { expect, test } from 'vitest';
 import { fileURLToPath } from 'node:url';
 
 const runPi = fileURLToPath(new URL('./run-pi.mjs', import.meta.url));
@@ -17,9 +16,9 @@ test('run-pi prints the underlying error when the Pi package cannot be found', (
       encoding: 'utf8',
       timeout: 10000,
     });
-    assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /Could not start the subagent Pi session\./);
-    assert.match(result.stderr, /@earendil-works\/pi-coding-agent/);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toMatch(/Could not start the subagent Pi session\./);
+    expect(result.stderr).toMatch(/@earendil-works\/pi-coding-agent/);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

@@ -1,11 +1,10 @@
-import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { createServer } from 'node:http';
-import { test } from 'node:test';
+import { expect, test } from 'vitest';
 import { fileURLToPath } from 'node:url';
 import extension from './index.ts';
 
@@ -85,7 +84,10 @@ test(
     try {
       await once(server, 'listening');
       const address = server.address();
-      assert.ok(address && typeof address !== 'string');
+      if (!address || typeof address === 'string') {
+        throw new Error('expected a TCP server address');
+      }
+      expect(address.port).toBeTypeOf('number');
       fs.writeFileSync(
         path.join(directory, 'models.json'),
         JSON.stringify({
@@ -152,11 +154,9 @@ test(
         await new Promise((resolve) => setTimeout(resolve, 100));
         if (!running(sleepPid)) throw new Error('sleep not running before abort');
         controller.abort();
-        await assert.rejects(run, /aborted/);
-        assert.equal(
-          running(sleepPid),
+        await expect(run).rejects.toThrow(/aborted/);
+        expect(running(sleepPid), 'background process started by subagent survived abort').toBe(
           false,
-          'background process started by subagent survived abort',
         );
       } finally {
         try {

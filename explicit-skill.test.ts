@@ -1,11 +1,10 @@
-import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { expect, test } from 'vitest';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
@@ -53,7 +52,10 @@ async function delegate(
   try {
     await once(server, 'listening');
     const address = server.address();
-    assert.ok(address && typeof address !== 'string');
+    if (!address || typeof address === 'string') {
+      throw new Error('expected a TCP server address');
+    }
+    expect(address.port).toBeTypeOf('number');
     await writeFile(
       join(directory, 'models.json'),
       JSON.stringify({
@@ -155,12 +157,11 @@ test(
       const { parentPrompt, subagentPrompt } = await delegate(directory, [
         './custom-skills/explicit-skill',
       ]);
-      assert.equal(parentPrompt.includes('EXPLICIT_SKILL_MARKER'), true);
-      assert.equal(
+      expect(parentPrompt.includes('EXPLICIT_SKILL_MARKER')).toBe(true);
+      expect(
         subagentPrompt.includes('EXPLICIT_SKILL_MARKER'),
-        true,
         'subagent did not load the explicit skill passed to the parent',
-      );
+      ).toBe(true);
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
@@ -183,12 +184,11 @@ test(
         ['./custom-skills/explicit-skill'],
         { noSkills: true },
       );
-      assert.equal(parentPrompt.includes('EXPLICIT_SKILL_MARKER'), true);
-      assert.equal(
+      expect(parentPrompt.includes('EXPLICIT_SKILL_MARKER')).toBe(true);
+      expect(
         subagentPrompt.includes('EXPLICIT_SKILL_MARKER'),
-        true,
         'subagent did not load the explicit skill when skill discovery was disabled',
-      );
+      ).toBe(true);
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
@@ -217,18 +217,16 @@ test(
         ['./custom-skills/relative-skill', '~/home-skills/home-skill'],
         { subagentCwd: 'other-directory' },
       );
-      assert.equal(parentPrompt.includes('RELATIVE_SKILL_MARKER'), true);
-      assert.equal(parentPrompt.includes('HOME_SKILL_MARKER'), true);
-      assert.equal(
+      expect(parentPrompt.includes('RELATIVE_SKILL_MARKER')).toBe(true);
+      expect(parentPrompt.includes('HOME_SKILL_MARKER')).toBe(true);
+      expect(
         subagentPrompt.includes('RELATIVE_SKILL_MARKER'),
-        true,
         'subagent in another directory did not load the relative explicit skill',
-      );
-      assert.equal(
+      ).toBe(true);
+      expect(
         subagentPrompt.includes('HOME_SKILL_MARKER'),
-        true,
         'subagent in another directory did not load the home explicit skill',
-      );
+      ).toBe(true);
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

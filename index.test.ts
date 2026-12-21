@@ -1,9 +1,8 @@
-import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { beforeEach, test } from 'node:test';
+import { beforeEach, expect, test } from 'vitest';
 import { stripVTControlCharacters } from 'node:util';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import extension from './index.ts';
@@ -173,7 +172,8 @@ function loadExtension(settings: Record<string, unknown> = {}) {
   } as unknown as ExtensionAPI;
   extension(pi);
   const tool = tools.get('subagent');
-  assert.ok(tool);
+  expect(tool).toBeTruthy();
+  if (!tool) throw new Error('subagent tool not registered');
   return { tool, tools, sent, handlers };
 }
 
@@ -193,7 +193,8 @@ function getToolWithCliArgs(cliArgs: string[]): Tool {
 
 function getNamedTool(name: string): Tool {
   const tool = loadExtension().tools.get(name);
-  assert.ok(tool);
+  expect(tool).toBeTruthy();
+  if (!tool) throw new Error(`${name} tool not registered`);
   return tool;
 }
 
@@ -313,10 +314,10 @@ for (const [mode, args] of [
   test(`user starting a ${mode} subagent sees task previews that fill the terminal width`, () => {
     const previews = renderCall(args, 100).filter((line) => line.includes('review'));
 
-    assert.ok(previews.length > 0);
+    expect(previews.length > 0).toBeTruthy();
     for (const line of previews) {
-      assert.ok(line.length > 90, `preview too short: ${line}`);
-      assert.ok(line.length <= 100, `preview too long: ${line}`);
+      expect(line.length > 90).toBeTruthy();
+      expect(line.length <= 100).toBeTruthy();
     }
   });
 }
@@ -330,11 +331,11 @@ test('user starting parallel subagents sees dim ellipses on the tool background'
     .renderCall({ tasks: [{ task: longTask }, { task: longTask }] }, theme)
     .render(40);
 
-  assert.equal(previews.length, 2);
+  expect(previews.length).toBe(2);
   for (const preview of previews) {
     const text = stripVTControlCharacters(preview);
-    assert.match(text, /^  review.*\.\.\.$/);
-    assert.equal(preview, `  ${theme.fg('dim', text.slice(2))}`);
+    expect(text).toMatch(/^  review.*\.\.\.$/);
+    expect(preview).toBe(`  ${theme.fg('dim', text.slice(2))}`);
   }
 });
 
@@ -377,8 +378,8 @@ const inherited = ['--provider', 'anthropic', '--model', 'claude-opus-5-5', '--t
 
 function assertInherits(args: string[]) {
   const start = args.indexOf('--provider');
-  assert.deepEqual(args.slice(start, start + inherited.length), inherited);
-  assert.ok(!args.includes('--append-system-prompt'));
+  expect(args.slice(start, start + inherited.length)).toStrictEqual(inherited);
+  expect(!args.includes('--append-system-prompt')).toBeTruthy();
 }
 
 beforeEach(() => {
@@ -393,10 +394,10 @@ beforeEach(() => {
 
 test('passes the parent provider, model and thinking level to a single subagent', async () => {
   const result = await getTool().execute('1', { task: 'find bugs' }, undefined, undefined, ctx);
-  assert.equal(result.isError, undefined);
-  assert.equal(result.content[0]?.text, 'done: Task: find bugs');
+  expect(result.isError).toBe(undefined);
+  expect(result.content[0]?.text).toBe('done: Task: find bugs');
   const calls = childArgs();
-  assert.equal(calls.length, 1);
+  expect(calls.length).toBe(1);
   assertInherits(calls[0]!);
 });
 
@@ -408,9 +409,9 @@ test('passes the parent provider, model and thinking level to parallel subagents
     undefined,
     ctx,
   );
-  assert.match(result.content[0]?.text ?? '', /^Parallel: 2\/2 succeeded/);
+  expect(result.content[0]?.text ?? '').toMatch(/^Parallel: 2\/2 succeeded/);
   const calls = childArgs();
-  assert.equal(calls.length, 2);
+  expect(calls.length).toBe(2);
   for (const args of calls) assertInherits(args);
 });
 
@@ -422,9 +423,9 @@ test('passes the parent provider, model and thinking level to chained subagents'
     undefined,
     ctx,
   );
-  assert.equal(result.content[0]?.text, 'done: Task: after done: Task: one');
+  expect(result.content[0]?.text).toBe('done: Task: after done: Task: one');
   const calls = childArgs();
-  assert.equal(calls.length, 2);
+  expect(calls.length).toBe(2);
   for (const args of calls) assertInherits(args);
 });
 
@@ -436,33 +437,33 @@ test('parent disabling context files, skills, prompt templates and themes gives 
     '--no-themes',
   ]);
   const result = await tool.execute('1', { task: 'find bugs' }, undefined, undefined, ctx);
-  assert.equal(result.isError, undefined);
+  expect(result.isError).toBe(undefined);
   const args = childArgs()[0]!;
-  assert.ok(args.includes('--no-context-files'));
-  assert.ok(args.includes('--no-skills'));
-  assert.ok(args.includes('--no-prompt-templates'));
-  assert.ok(args.includes('--no-themes'));
+  expect(args.includes('--no-context-files')).toBeTruthy();
+  expect(args.includes('--no-skills')).toBeTruthy();
+  expect(args.includes('--no-prompt-templates')).toBeTruthy();
+  expect(args.includes('--no-themes')).toBeTruthy();
 });
 
 test('denying project trust in the parent makes a same-cwd subagent skip project resources', async () => {
   const untrustedCtx = { ...ctx, isProjectTrusted: () => false };
   await getTool().execute('1', { task: 'find bugs' }, undefined, undefined, untrustedCtx);
   const args = childArgs()[0]!;
-  assert.ok(args.includes('--no-approve'));
-  assert.ok(!args.includes('--approve'));
+  expect(args.includes('--no-approve')).toBeTruthy();
+  expect(!args.includes('--approve')).toBeTruthy();
 });
 
 test('granting project trust in the parent lets a same-cwd subagent load project resources', async () => {
   await getTool().execute('1', { task: 'find bugs' }, undefined, undefined, ctx);
   const args = childArgs()[0]!;
-  assert.ok(args.includes('--approve'));
-  assert.ok(!args.includes('--no-approve'));
+  expect(args.includes('--approve')).toBeTruthy();
+  expect(!args.includes('--no-approve')).toBeTruthy();
 });
 
 test('a subagent with a relative cwd resolves it against the session directory', async () => {
   await getTool().execute('1', { task: 'find bugs', cwd: 'nested' }, undefined, undefined, ctx);
   const cwds = fs.readFileSync(cwdFile, 'utf8').trim().split('\n');
-  assert.deepEqual(cwds, [fs.realpathSync(nestedDir)]);
+  expect(cwds).toStrictEqual([fs.realpathSync(nestedDir)]);
 });
 
 test('user delegating with a cwd under ~ gets a subagent that runs in that home folder', async () => {
@@ -472,16 +473,16 @@ test('user delegating with a cwd under ~ gets a subagent that runs in that home 
       cwd: os.tmpdir(),
     }),
   );
-  assert.equal(result.isError, undefined, result.content[0]?.text);
+  expect(result.isError, result.content[0]?.text).toBe(undefined);
   const cwds = fs.readFileSync(cwdFile, 'utf8').trim().split('\n');
-  assert.deepEqual(cwds, [fs.realpathSync(nestedDir)]);
+  expect(cwds).toStrictEqual([fs.realpathSync(nestedDir)]);
 });
 
 test('a subagent in another cwd never receives the parent project trust decision', async () => {
   await getTool().execute('1', { task: 'find bugs', cwd: os.tmpdir() }, undefined, undefined, ctx);
   const args = childArgs()[0]!;
-  assert.ok(!args.includes('--approve'));
-  assert.ok(!args.includes('--no-approve'));
+  expect(!args.includes('--approve')).toBeTruthy();
+  expect(!args.includes('--no-approve')).toBeTruthy();
 });
 
 test('passes a per-subagent provider, model and thinking level to a single subagent', async () => {
@@ -492,8 +493,8 @@ test('passes a per-subagent provider, model and thinking level to a single subag
     undefined,
     ctx,
   );
-  assert.equal(result.isError, undefined);
-  assert.deepEqual(childArgs()[0]!.slice(4, 10), [
+  expect(result.isError).toBe(undefined);
+  expect(childArgs()[0]!.slice(4, 10)).toStrictEqual([
     '--provider',
     'openai',
     '--model',
@@ -517,7 +518,7 @@ test('applies a top-level provider, model and thinking level to parallel subagen
     ctx,
   );
   for (const args of childArgs())
-    assert.deepEqual(args.slice(4, 10), [
+    expect(args.slice(4, 10)).toStrictEqual([
       '--provider',
       'openai',
       '--model',
@@ -541,7 +542,7 @@ test('applies a top-level provider, model and thinking level to chained subagent
     ctx,
   );
   for (const args of childArgs())
-    assert.deepEqual(args.slice(4, 10), [
+    expect(args.slice(4, 10)).toStrictEqual([
       '--provider',
       'openai',
       '--model',
@@ -570,9 +571,10 @@ test('lets each parallel task override the top-level provider, model and thinkin
   const calls = childCalls();
   const first = calls.find((call) => call.task === 'Task: one')?.args;
   const second = calls.find((call) => call.task === 'Task: two')?.args;
-  assert.ok(first);
-  assert.ok(second);
-  assert.deepEqual(first.slice(4, 10), [
+  expect(first).toBeTruthy();
+  expect(second).toBeTruthy();
+  if (!first || !second) throw new Error('parallel task args missing');
+  expect(first.slice(4, 10)).toStrictEqual([
     '--provider',
     'openai',
     '--model',
@@ -580,7 +582,7 @@ test('lets each parallel task override the top-level provider, model and thinkin
     '--thinking',
     'high',
   ]);
-  assert.deepEqual(second.slice(4, 10), [
+  expect(second.slice(4, 10)).toStrictEqual([
     '--provider',
     'google',
     '--model',
@@ -607,7 +609,7 @@ test('lets each chain step override the top-level provider, model and thinking l
     ctx,
   );
   const calls = childArgs();
-  assert.deepEqual(calls[0]!.slice(4, 10), [
+  expect(calls[0]!.slice(4, 10)).toStrictEqual([
     '--provider',
     'openai',
     '--model',
@@ -615,7 +617,7 @@ test('lets each chain step override the top-level provider, model and thinking l
     '--thinking',
     'high',
   ]);
-  assert.deepEqual(calls[1]!.slice(4, 10), [
+  expect(calls[1]!.slice(4, 10)).toStrictEqual([
     '--provider',
     'google',
     '--model',
@@ -634,9 +636,9 @@ test('rejects a provider without a model and starts no subagent', async () => {
     undefined,
     ctx,
   );
-  assert.equal(topLevel.isError, true);
-  assert.match(topLevel.content[0]?.text ?? '', /provider and model must be provided together/i);
-  assert.equal(fs.existsSync(argsFile), false);
+  expect(topLevel.isError).toBe(true);
+  expect(topLevel.content[0]?.text ?? '').toMatch(/provider and model must be provided together/i);
+  expect(fs.existsSync(argsFile)).toBe(false);
   const item = await tool.execute(
     '1',
     { tasks: [{ task: 'one', model: 'gpt-5' }] },
@@ -644,9 +646,9 @@ test('rejects a provider without a model and starts no subagent', async () => {
     undefined,
     ctx,
   );
-  assert.equal(item.isError, true);
-  assert.match(item.content[0]?.text ?? '', /provider and model must be provided together/i);
-  assert.equal(fs.existsSync(argsFile), false);
+  expect(item.isError).toBe(true);
+  expect(item.content[0]?.text ?? '').toMatch(/provider and model must be provided together/i);
+  expect(fs.existsSync(argsFile)).toBe(false);
   const step = await tool.execute(
     '1',
     { chain: [{ task: 'one' }, { task: 'two', provider: 'openai' }] },
@@ -654,9 +656,9 @@ test('rejects a provider without a model and starts no subagent', async () => {
     undefined,
     ctx,
   );
-  assert.equal(step.isError, true);
-  assert.match(step.content[0]?.text ?? '', /provider and model must be provided together/i);
-  assert.equal(fs.existsSync(argsFile), false);
+  expect(step.isError).toBe(true);
+  expect(step.content[0]?.text ?? '').toMatch(/provider and model must be provided together/i);
+  expect(fs.existsSync(argsFile)).toBe(false);
 });
 
 test('user running a subagent when model resolution fails sees a clear error naming the cause', async () => {
@@ -666,7 +668,7 @@ test('user running a subagent when model resolution fails sees a clear error nam
       throw new TypeError('model registry is unavailable');
     },
   };
-  await assert.rejects(
+  await expect(
     getTool().execute(
       '1',
       { task: 'one', provider: 'openai', model: 'gpt-5' },
@@ -674,6 +676,7 @@ test('user running a subagent when model resolution fails sees a clear error nam
       undefined,
       { ...ctx, modelRegistry },
     ),
+  ).rejects.toThrow(
     /Could not resolve model openai\/gpt-5 for subagent credentials: model registry is unavailable/,
   );
 });
@@ -697,7 +700,7 @@ test('shows the overridden model context window and thinking level', async () =>
     .renderResult(result, { expanded: false }, plainTheme)
     .render(200)
     .map((line) => line.trimEnd());
-  assert.deepEqual(lines, ['done subagent • gpt-5:high • 0%/100k • 1 turn']);
+  expect(lines).toStrictEqual(['done subagent • gpt-5:high • 0%/100k • 1 turn']);
 });
 
 test('inserts previous output literally in chained tasks', async () => {
@@ -708,7 +711,7 @@ test('inserts previous output literally in chained tasks', async () => {
     undefined,
     ctx,
   );
-  assert.equal(result.content[0]?.text, "done: Task: after done: Task: costs $& and $'");
+  expect(result.content[0]?.text).toBe("done: Task: after done: Task: costs $& and $'");
 });
 
 test('keeps multi-byte characters split across output chunks', async () => {
@@ -719,29 +722,29 @@ test('keeps multi-byte characters split across output chunks', async () => {
     undefined,
     ctx,
   );
-  assert.equal(result.content[0]?.text, 'done: Task: split-utf8 café');
+  expect(result.content[0]?.text).toBe('done: Task: split-utf8 café');
 });
 
 test('returns every text part of the final reply', async () => {
   const result = await getTool().execute('1', { task: 'two-parts' }, undefined, undefined, ctx);
-  assert.equal(result.content[0]?.text, 'part 1\n\npart 2');
+  expect(result.content[0]?.text).toBe('part 1\n\npart 2');
 });
 
 test('reports a subagent killed by a signal as failed', async () => {
   const result = await getTool().execute('1', { task: 'crash' }, undefined, undefined, ctx);
-  assert.equal(result.isError, true);
+  expect(result.isError).toBe(true);
 });
 
 test('labels a failed single subagent without its normal stop reason', async () => {
   const result = await getTool().execute('1', { task: 'exit-fail' }, undefined, undefined, ctx);
-  assert.equal(result.isError, true);
-  assert.match(result.content[0]?.text ?? '', /^Agent failed: /);
+  expect(result.isError).toBe(true);
+  expect(result.content[0]?.text ?? '').toMatch(/^Agent failed: /);
 });
 
 test('user running a failed single subagent with a blank error message sees its stderr', async () => {
   const result = await getTool().execute('1', { task: 'blank-error' }, undefined, undefined, ctx);
-  assert.equal(result.isError, true);
-  assert.equal(result.content[0]?.text, 'Agent error: startup failed\nmissing config');
+  expect(result.isError).toBe(true);
+  expect(result.content[0]?.text).toBe('Agent error: startup failed\nmissing config');
 });
 
 test('user running a failed chain step with a blank error message sees its stderr', async () => {
@@ -752,8 +755,8 @@ test('user running a failed chain step with a blank error message sees its stder
     undefined,
     ctx,
   );
-  assert.equal(result.isError, true);
-  assert.equal(result.content[0]?.text, 'Chain stopped at step 2: startup failed\nmissing config');
+  expect(result.isError).toBe(true);
+  expect(result.content[0]?.text).toBe('Chain stopped at step 2: startup failed\nmissing config');
 });
 
 test('user running a failed parallel task with a blank error message sees its stderr', async () => {
@@ -764,9 +767,8 @@ test('user running a failed parallel task with a blank error message sees its st
     undefined,
     ctx,
   );
-  assert.equal(result.isError, true);
-  assert.match(
-    result.content[0]?.text ?? '',
+  expect(result.isError).toBe(true);
+  expect(result.content[0]?.text ?? '').toMatch(
     /### \[task 1\] failed \(error\)\n\nstartup failed\nmissing config/,
   );
 });
@@ -775,8 +777,7 @@ test('user receiving a failed background follow-up from a subagent with a blank 
   const { tool, sent } = loadExtension();
   await tool.execute('1', { task: 'blank-error', background: true }, undefined, undefined, ctx);
   await waitFor(() => sent.length === 1);
-  assert.equal(
-    sent[0]!.message.content,
+  expect(sent[0]!.message.content).toBe(
     'Background subagent job 1 failed:\n\nAgent error: startup failed\nmissing config',
   );
 });
@@ -789,17 +790,17 @@ test('user running a failed single subagent with an explicit error message sees 
     undefined,
     ctx,
   );
-  assert.equal(result.isError, true);
-  assert.equal(result.content[0]?.text, 'Agent error: explicit failure');
+  expect(result.isError).toBe(true);
+  expect(result.content[0]?.text).toBe('Agent error: explicit failure');
 });
 
 test('reports invalid parameters as an error', async () => {
   const tool = getTool();
   const noMode = await tool.execute('1', {}, undefined, undefined, ctx);
-  assert.equal(noMode.isError, true);
+  expect(noMode.isError).toBe(true);
   const tasks = Array.from({ length: 9 }, () => ({ task: 'one' }));
   const tooMany = await tool.execute('1', { tasks }, undefined, undefined, ctx);
-  assert.equal(tooMany.isError, true);
+  expect(tooMany.isError).toBe(true);
 });
 
 test('reports why a subagent could not start', async () => {
@@ -810,8 +811,8 @@ test('reports why a subagent could not start', async () => {
     undefined,
     ctx,
   );
-  assert.equal(result.isError, true);
-  assert.match(result.content[0]?.text ?? '', /ENOENT/);
+  expect(result.isError).toBe(true);
+  expect(result.content[0]?.text ?? '').toMatch(/ENOENT/);
 });
 
 test('user running a parallel batch where every task fails sees an error', async () => {
@@ -822,8 +823,8 @@ test('user running a parallel batch where every task fails sees an error', async
     undefined,
     ctx,
   );
-  assert.equal(result.isError, true);
-  assert.match(result.content[0]?.text ?? '', /Parallel: 0\/2 succeeded/);
+  expect(result.isError).toBe(true);
+  expect(result.content[0]?.text ?? '').toMatch(/Parallel: 0\/2 succeeded/);
 });
 
 test('a chain stops at a step cut off by the output token limit', async () => {
@@ -834,9 +835,9 @@ test('a chain stops at a step cut off by the output token limit', async () => {
     undefined,
     ctx,
   );
-  assert.equal(result.isError, true);
-  assert.match(result.content[0]?.text ?? '', /^Chain stopped at step 1: /);
-  assert.equal(childCalls().length, 1);
+  expect(result.isError).toBe(true);
+  expect(result.content[0]?.text ?? '').toMatch(/^Chain stopped at step 1: /);
+  expect(childCalls().length).toBe(1);
 });
 
 test('a chain that fails at step 2 stops, reports the step and skips later steps', async () => {
@@ -847,24 +848,24 @@ test('a chain that fails at step 2 stops, reports the step and skips later steps
     undefined,
     ctx,
   );
-  assert.equal(result.isError, true);
-  assert.match(result.content[0]?.text ?? '', /^Chain stopped at step 2: /);
+  expect(result.isError).toBe(true);
+  expect(result.content[0]?.text ?? '').toMatch(/^Chain stopped at step 2: /);
   const calls = childCalls();
-  assert.equal(calls.length, 2);
-  assert.ok(calls.every((call) => !call.task.includes('three')));
+  expect(calls.length).toBe(2);
+  expect(calls.every((call) => !call.task.includes('three'))).toBeTruthy();
 });
 
 test('delivers a background subagent cut off by the output token limit as failed', async () => {
   const { tool, sent } = loadExtension();
   await tool.execute('1', { task: 'stop-length', background: true }, undefined, undefined, ctx);
   await waitFor(() => sent.length === 1);
-  assert.match(sent[0]!.message.content, /^Background subagent job 1 failed:\n\nAgent length: /);
+  expect(sent[0]!.message.content).toMatch(/^Background subagent job 1 failed:\n\nAgent length: /);
 });
 
 test('user running a length-stopped single subagent with stderr sees its partial output', async () => {
   const result = await getTool().execute('1', { task: 'length-stderr' }, undefined, undefined, ctx);
-  assert.equal(result.isError, true);
-  assert.equal(result.content[0]?.text, 'Agent length: partial answer');
+  expect(result.isError).toBe(true);
+  expect(result.content[0]?.text).toBe('Agent length: partial answer');
 });
 
 for (const [mode, params, heading] of [
@@ -879,19 +880,12 @@ for (const [mode, params, heading] of [
       .renderResult(result, { expanded: true }, plainTheme)
       .render(200)
       .map((line) => line.trimEnd());
-    assert.ok(
-      expanded.some((line) => line.startsWith(heading)),
-      expanded.join('\n'),
-    );
-    assert.equal(
+    expect(expanded.some((line) => line.startsWith(heading))).toBeTruthy();
+    expect(
       expanded.some((line) => line.includes('startup warning')),
-      false,
       expanded.join('\n'),
-    );
-    assert.ok(
-      expanded.some((line) => line.includes('partial answer')),
-      expanded.join('\n'),
-    );
+    ).toBe(false);
+    expect(expanded.some((line) => line.includes('partial answer'))).toBeTruthy();
   });
 }
 
@@ -903,8 +897,8 @@ test('user running a chain stopped by the output limit with stderr sees the part
     undefined,
     ctx,
   );
-  assert.equal(result.isError, true);
-  assert.equal(result.content[0]?.text, 'Chain stopped at step 1: partial answer');
+  expect(result.isError).toBe(true);
+  expect(result.content[0]?.text).toBe('Chain stopped at step 1: partial answer');
 });
 
 test('user running a parallel task stopped by the output limit with stderr sees its partial output', async () => {
@@ -915,16 +909,17 @@ test('user running a parallel task stopped by the output limit with stderr sees 
     undefined,
     ctx,
   );
-  assert.equal(result.isError, true);
-  assert.match(result.content[0]?.text ?? '', /### \[task 1\] failed \(length\)\n\npartial answer/);
+  expect(result.isError).toBe(true);
+  expect(result.content[0]?.text ?? '').toMatch(
+    /### \[task 1\] failed \(length\)\n\npartial answer/,
+  );
 });
 
 test('user receiving a background follow-up for a length-stopped subagent with stderr sees its partial output', async () => {
   const { tool, sent } = loadExtension();
   await tool.execute('1', { task: 'length-stderr', background: true }, undefined, undefined, ctx);
   await waitFor(() => sent.length === 1);
-  assert.equal(
-    sent[0]!.message.content,
+  expect(sent[0]!.message.content).toBe(
     'Background subagent job 1 failed:\n\nAgent length: partial answer',
   );
 });
@@ -937,7 +932,7 @@ test('labels a failed parallel task without its normal stop reason', async () =>
     undefined,
     ctx,
   );
-  assert.match(result.content[0]?.text ?? '', /### \[task 1\] failed\n/);
+  expect(result.content[0]?.text ?? '').toMatch(/### \[task 1\] failed\n/);
 });
 
 test('truncates long parallel output without splitting characters', async () => {
@@ -948,13 +943,12 @@ test('truncates long parallel output without splitting characters', async () => 
     undefined,
     ctx,
   );
-  assert.match(result.content[0]?.text ?? '', /\] completed\n\na😀+\n\n\[Output truncated/u);
+  expect(result.content[0]?.text ?? '').toMatch(/\] completed\n\na😀+\n\n\[Output truncated/u);
 });
 
 test('truncates long single output by default', async () => {
   const result = await getTool().execute('1', { task: 'big-emoji' }, undefined, undefined, ctx);
-  assert.match(
-    result.content[0]?.text ?? '',
+  expect(result.content[0]?.text ?? '').toMatch(
     /^a😀+\n\n\[Output truncated: \d+ bytes omitted\. Full output preserved in tool details\.\]$/u,
   );
 });
@@ -967,7 +961,7 @@ test('truncates output to the requested maximum', async () => {
     undefined,
     ctx,
   );
-  assert.match(result.content[0]?.text ?? '', /^a(😀){250}\n\n\[Output truncated/u);
+  expect(result.content[0]?.text ?? '').toMatch(/^a(😀){250}\n\n\[Output truncated/u);
 });
 
 test('keeps long output when the model asks for more', async () => {
@@ -978,30 +972,30 @@ test('keeps long output when the model asks for more', async () => {
     undefined,
     ctx,
   );
-  assert.doesNotMatch(result.content[0]?.text ?? '', /Output truncated/);
+  expect(result.content[0]?.text ?? '').not.toMatch(/Output truncated/);
 });
 
 test('limits the requested maximum output to 1 MB', () => {
   const schema = getTool().parameters.properties['maxOutputBytes'] as { maximum: number };
-  assert.equal(schema.maximum, 1048576);
+  expect(schema.maximum).toBe(1048576);
 });
 
 test('caps the tasks schema at 8 parallel tasks', () => {
   const schema = getTool().parameters.properties['tasks'] as { maxItems: number };
-  assert.equal(schema.maxItems, 8);
+  expect(schema.maxItems).toBe(8);
 });
 
 test('caps the chain schema at 8 steps', () => {
   const schema = getTool().parameters.properties['chain'] as { maxItems: number };
-  assert.equal(schema.maxItems, 8);
+  expect(schema.maxItems).toBe(8);
 });
 
 test('rejects a nine-step chain before starting any subagent process', async () => {
   const chain = Array.from({ length: 9 }, (_, index) => ({ task: `step ${index + 1}` }));
   const result = await getTool().execute('1', { chain }, undefined, undefined, ctx);
-  assert.equal(result.isError, true);
-  assert.match(result.content[0]?.text ?? '', /Too many chain steps \(9\)\. Max is 8\./);
-  assert.equal(fs.existsSync(argsFile), false);
+  expect(result.isError).toBe(true);
+  expect(result.content[0]?.text ?? '').toMatch(/Too many chain steps \(9\)\. Max is 8\./);
+  expect(fs.existsSync(argsFile)).toBe(false);
 });
 
 test('truncates previous output passed to the next chain step', async () => {
@@ -1013,8 +1007,8 @@ test('truncates previous output passed to the next chain step', async () => {
     ctx,
   );
   const task = childCalls()[1]!.task;
-  assert.match(task, /^Task: after a(😀){250}\n\n\[Output truncated/u);
-  assert.doesNotMatch(task, /tool details/);
+  expect(task).toMatch(/^Task: after a(😀){250}\n\n\[Output truncated/u);
+  expect(task).not.toMatch(/tool details/);
 });
 
 test('runs a chain step whose expanded task is 1 MiB', async () => {
@@ -1025,13 +1019,13 @@ test('runs a chain step whose expanded task is 1 MiB', async () => {
     undefined,
     ctx,
   );
-  assert.equal(result.isError, undefined);
+  expect(result.isError).toBe(undefined);
   const calls = childCalls();
-  assert.equal(calls.length, 2);
+  expect(calls.length).toBe(2);
   for (const call of calls) {
-    assert.ok(call.args.every((arg) => !arg.startsWith('Task:')));
+    expect(call.args.every((arg) => !arg.startsWith('Task:'))).toBeTruthy();
   }
-  assert.match(calls[1]!.task, /^Task: after z{1048575}$/);
+  expect(calls[1]!.task).toMatch(/^Task: after z{1048575}$/);
 });
 
 test('keeps only the end of long stderr', async () => {
@@ -1043,7 +1037,7 @@ test('keeps only the end of long stderr', async () => {
     ctx,
   );
   const details = result.details as { results: { stderr: string }[] };
-  assert.equal(details.results[0]!.stderr.length, 51200);
+  expect(details.results[0]!.stderr.length).toBe(51200);
 });
 
 test('reports a parallel task as running until its process exits', async () => {
@@ -1055,7 +1049,7 @@ test('reports a parallel task as running until its process exits', async () => {
     (partial) => updates.push(partial.content[0]!.text),
     ctx,
   );
-  assert.equal(updates[0], 'Parallel: 0/1 done, 1 running...');
+  expect(updates[0]).toBe('Parallel: 0/1 done, 1 running...');
 });
 
 test('user running eight parallel tasks sees queued tasks start as slots open and finish on exit', async () => {
@@ -1079,26 +1073,26 @@ test('user running eight parallel tasks sees queued tasks start as slots open an
       () => updates.at(-1)?.lines.filter((line) => line.includes('1 turn')).length === 4,
     );
     const initial = updates.at(-1)!;
-    assert.equal(initial.text, 'Parallel: 0/8 done, 4 running, 4 queued...');
-    assert.equal(initial.lines[0], 'running parallel 0/8 done, 4 running, 4 queued');
+    expect(initial.text).toBe('Parallel: 0/8 done, 4 running, 4 queued...');
+    expect(initial.lines[0]).toBe('running parallel 0/8 done, 4 running, 4 queued');
     for (const taskNumber of taskNumbers) {
       const status = taskNumber <= 4 ? 'running' : 'queued';
-      assert.ok(initial.lines[taskNumber]?.startsWith(`  ${status} task ${taskNumber}`));
+      expect(initial.lines[taskNumber]?.startsWith(`  ${status} task ${taskNumber}`)).toBeTruthy();
     }
 
     release(1);
     await waitFor(() => updates.at(-1)?.lines[5]?.includes('1 turn') === true);
     const next = updates.at(-1)!;
-    assert.equal(next.text, 'Parallel: 1/8 done, 4 running, 3 queued...');
-    assert.equal(next.lines[0], 'running parallel 1/8 done, 4 running, 3 queued');
-    assert.match(next.lines[1]!, /^  done task 1/);
-    assert.match(next.lines[5]!, /^  running task 5/);
-    assert.equal(next.lines[6], '  queued task 6');
+    expect(next.text).toBe('Parallel: 1/8 done, 4 running, 3 queued...');
+    expect(next.lines[0]).toBe('running parallel 1/8 done, 4 running, 3 queued');
+    expect(next.lines[1]!).toMatch(/^  done task 1/);
+    expect(next.lines[5]!).toMatch(/^  running task 5/);
+    expect(next.lines[6]).toBe('  queued task 6');
   } finally {
     taskNumbers.forEach(release);
     await batch;
   }
-  assert.match((await batch).content[0]!.text, /^Parallel: 8\/8 succeeded/);
+  expect((await batch).content[0]!.text).toMatch(/^Parallel: 8\/8 succeeded/);
 });
 
 test('user running a parallel batch with a failing worker sees siblings stop and queued tasks never start', async () => {
@@ -1120,7 +1114,7 @@ test('user running a parallel batch with a failing worker sees siblings stop and
   ];
   try {
     const run = tool.execute('1', { tasks }, undefined, undefined, { ...ctx, modelRegistry });
-    await assert.rejects(run, /cannot read api key/);
+    await expect(run).rejects.toThrow(/cannot read api key/);
     const pid = await waitForPid(pidFile);
     let siblingAlive = true;
     try {
@@ -1132,13 +1126,12 @@ test('user running a parallel batch with a failing worker sees siblings stop and
     fs.writeFileSync(path.join(binDir, 'release-91'), '');
     if (siblingAlive) process.kill(pid, 'SIGKILL');
     await new Promise((resolve) => setTimeout(resolve, 200));
-    assert.equal(siblingAlive, false, 'the sibling process should be stopped');
-    assert.deepEqual(
+    expect(siblingAlive, 'the sibling process should be stopped').toBe(false);
+    expect(
       childCalls()
         .map((call) => call.task)
         .sort(),
-      ['Task: gated-90', 'Task: gated-91', 'Task: hang'],
-    );
+    ).toStrictEqual(['Task: gated-90', 'Task: gated-91', 'Task: hang']);
   } finally {
     fs.rmSync(path.join(binDir, 'release-90'), { force: true });
     fs.rmSync(path.join(binDir, 'release-91'), { force: true });
@@ -1178,20 +1171,19 @@ for (const [workerTask, expectedStatus, scenario] of [
       await waitFor(() => !isProcessRunning(pid));
       const result = await batch;
       const text = result.content[0]?.text ?? '';
-      assert.ok(text.includes(`### [task 3] ${expectedStatus}\n`));
-      assert.ok(text.includes('### [task 5] failed (aborted)\n'));
+      expect(text.includes(`### [task 3] ${expectedStatus}\n`)).toBeTruthy();
+      expect(text.includes('### [task 5] failed (aborted)\n')).toBeTruthy();
       const lines = tool
         .renderResult(result, { expanded: false }, plainTheme)
         .render(200)
         .map((line) => line.trimEnd());
-      assert.ok(lines.some((line) => line === '  failed task 5 [aborted]'));
-      assert.throws(() => process.kill(pid, 0));
-      assert.deepEqual(
+      expect(lines.some((line) => line === '  failed task 5 [aborted]')).toBeTruthy();
+      expect(() => process.kill(pid, 0)).toThrow();
+      expect(
         childCalls()
           .map((call) => call.task)
           .sort(),
-        ['Task: gated-1', 'Task: gated-2', `Task: ${workerTask}`, 'Task: hang'],
-      );
+      ).toStrictEqual(['Task: gated-1', 'Task: gated-2', `Task: ${workerTask}`, 'Task: hang']);
     } finally {
       for (const taskNumber of [1, 2, 3, 4]) release(taskNumber);
       killPid(pid);
@@ -1202,20 +1194,20 @@ for (const [workerTask, expectedStatus, scenario] of [
 
 test('shows a chain step that stopped with an error as failed', () => {
   const text = renderResult('chain', { exitCode: 0, stopReason: 'error', messages: [] });
-  assert.match(text, /failed chain 0\/1 steps/);
+  expect(text).toMatch(/failed chain 0\/1 steps/);
 });
 
 test('renders a tool call whose path is not a string', () => {
   const toolCall = { type: 'toolCall', name: 'read', arguments: { path: 42 } };
   const messages = [{ role: 'assistant', content: [toolCall] }];
-  assert.match(renderResult('single', { exitCode: 0, messages }, true), /read 42/);
+  expect(renderResult('single', { exitCode: 0, messages }, true)).toMatch(/read 42/);
 });
 
 test('collapses a single subagent to one line with its status and usage', () => {
   const lines = renderResults('single', [
     { label: 'subagent', exitCode: 0, usage: usedUsage, messages: messagesWith('a.ts', 'b.ts') },
   ]);
-  assert.deepEqual(lines, ['done subagent • R1k W300 • 2 turns']);
+  expect(lines).toStrictEqual(['done subagent • R1k W300 • 2 turns']);
 });
 
 test('collapses parallel tasks to a header and one line per task', () => {
@@ -1223,7 +1215,7 @@ test('collapses parallel tasks to a header and one line per task', () => {
     { label: 'task 1', exitCode: 0, usage: usedUsage, messages: messagesWith('a.ts') },
     { label: 'task 2', exitCode: -1, usage: emptyUsage, messages: [] },
   ]);
-  assert.deepEqual(lines, [
+  expect(lines).toStrictEqual([
     'running parallel 1/2 done, 1 running',
     '  done task 1 • R1k W300 • 2 turns',
     '  running task 2',
@@ -1245,17 +1237,17 @@ test('a user viewing clipped parallel results sees dots on the tool background',
 
   for (const width of [2, 12]) {
     const lines = result.render(width);
-    assert.equal(lines.length, 2);
+    expect(lines.length).toBe(2);
     for (const line of lines) {
-      assert.equal(stripVTControlCharacters(line).length, width);
+      expect(stripVTControlCharacters(line).length).toBe(width);
       const marker = '.'.repeat(Math.min(width, 3));
-      assert.ok(stripVTControlCharacters(line).endsWith(marker));
+      expect(stripVTControlCharacters(line).endsWith(marker)).toBeTruthy();
       const background = '\x1b[45m';
       const rowBeforeMarker = background + line.slice(0, line.lastIndexOf(marker));
       const backgroundChanges = rowBeforeMarker
         .split('\x1b')
         .flatMap((sequence) => sequence.match(/^\[(?:0|45|49)?m/u)?.[0] ?? []);
-      assert.deepEqual(backgroundChanges, ['[45m']);
+      expect(backgroundChanges).toStrictEqual(['[45m']);
     }
   }
 });
@@ -1265,7 +1257,7 @@ test('shows finished parallel tasks with a failure as failed', () => {
     { label: 'task 1', exitCode: 0, messages: [] },
     { label: 'task 2', exitCode: 1, messages: [] },
   ]);
-  assert.deepEqual(lines, ['failed parallel 1/2 tasks', '  done task 1', '  failed task 2']);
+  expect(lines).toStrictEqual(['failed parallel 1/2 tasks', '  done task 1', '  failed task 2']);
 });
 
 test('collapses chain steps to a header with totals and one line per step', () => {
@@ -1273,7 +1265,7 @@ test('collapses chain steps to a header with totals and one line per step', () =
     { label: 'step 1', exitCode: 0, usage: usedUsage, messages: messagesWith('a.ts') },
     { label: 'step 2', exitCode: 0, usage: usedUsage, messages: messagesWith('b.ts') },
   ]);
-  assert.deepEqual(lines, [
+  expect(lines).toStrictEqual([
     'done chain 2/2 steps • Total: R2k W600 • 4 turns',
     '  done step 1 • R1k W300 • 2 turns',
     '  done step 2 • R1k W300 • 2 turns',
@@ -1290,7 +1282,7 @@ test('shows the first line of the error on a failed collapsed subagent', () => {
       messages: messagesWith('a.ts'),
     },
   ]);
-  assert.deepEqual(lines, ['failed subagent [error] boom']);
+  expect(lines).toStrictEqual(['failed subagent [error] boom']);
 });
 
 for (const [mode, heading] of [
@@ -1312,8 +1304,8 @@ for (const [mode, heading] of [
       };
       const expanded = renderResults(mode, [result], true);
       const headingIndex = expanded.indexOf(heading);
-      assert.notEqual(headingIndex, -1);
-      assert.deepEqual(expanded.slice(headingIndex + 1, headingIndex + 3), [
+      expect(headingIndex).not.toBe(-1);
+      expect(expanded.slice(headingIndex + 1, headingIndex + 3)).toStrictEqual([
         'Error: startup failed',
         'missing config',
       ]);
@@ -1333,8 +1325,8 @@ test('user expanding a failed parallel task sees its explicit error instead of s
     },
     true,
   );
-  assert.match(text, /─── task 1 failed\nError: invalid model\nchoose another model/);
-  assert.doesNotMatch(text, /unrelated warning/);
+  expect(text).toMatch(/─── task 1 failed\nError: invalid model\nchoose another model/);
+  expect(text).not.toMatch(/unrelated warning/);
 });
 
 test('user viewing a collapsed failure with a blank explicit error sees only the first stderr line', () => {
@@ -1347,7 +1339,7 @@ test('user viewing a collapsed failure with a blank explicit error sees only the
       messages: [],
     },
   ]);
-  assert.deepEqual(lines, ['failed subagent startup failed']);
+  expect(lines).toStrictEqual(['failed subagent startup failed']);
 });
 
 test('shows context percentage and short model name without cost', () => {
@@ -1361,7 +1353,7 @@ test('shows context percentage and short model name without cost', () => {
       messages: messagesWith('a.ts'),
     },
   ]);
-  assert.deepEqual(lines, ['done subagent • opus-5-5 • 12%/200k • R1k W300 • 2 turns']);
+  expect(lines).toStrictEqual(['done subagent • opus-5-5 • 12%/200k • R1k W300 • 2 turns']);
 });
 
 test('rounds token counts like the status line', () => {
@@ -1373,7 +1365,7 @@ test('rounds token counts like the status line', () => {
       messages: [],
     },
   ]);
-  assert.deepEqual(lines, ['done subagent • R1m W10k']);
+  expect(lines).toStrictEqual(['done subagent • R1m W10k']);
 });
 
 test('expands chain steps with their task, tool calls, output and usage', () => {
@@ -1385,7 +1377,7 @@ test('expands chain steps with their task, tool calls, output and usage', () => 
     ],
     true,
   );
-  assert.deepEqual(lines, [
+  expect(lines).toStrictEqual([
     'done chain 2/2 steps',
     '',
     '─── Step 1 done',
@@ -1412,7 +1404,7 @@ test('expands finished parallel tasks with their task, tool calls, output and us
     ],
     true,
   );
-  assert.deepEqual(lines, [
+  expect(lines).toStrictEqual([
     'failed parallel 1/2 tasks',
     '',
     '─── task 1 done',
@@ -1437,7 +1429,7 @@ test('renders the parent context window for a finished subagent', async () => {
     .renderResult(result, { expanded: false }, plainTheme)
     .render(200)
     .map((line) => line.trimEnd());
-  assert.deepEqual(lines, ['done subagent • opus-5-5 • 0%/200k • 1 turn']);
+  expect(lines).toStrictEqual(['done subagent • opus-5-5 • 0%/200k • 1 turn']);
 });
 
 test('shows the thinking level after the model when the model can reason', async () => {
@@ -1448,7 +1440,7 @@ test('shows the thinking level after the model when the model can reason', async
     .renderResult(result, { expanded: false }, plainTheme)
     .render(200)
     .map((line) => line.trimEnd());
-  assert.deepEqual(lines, ['done subagent • opus-5-5:medium • 0%/200k • 1 turn']);
+  expect(lines).toStrictEqual(['done subagent • opus-5-5:medium • 0%/200k • 1 turn']);
 });
 
 test('shows the cache hit rate of the last reply when it is below 80%', async () => {
@@ -1458,7 +1450,7 @@ test('shows the cache hit rate of the last reply when it is below 80%', async ()
     .renderResult(result, { expanded: false }, plainTheme)
     .render(200)
     .map((line) => line.trimEnd());
-  assert.deepEqual(lines, ['done subagent • opus-5-5 • 0%/200k • R30 W20 CH30% • 1 turn']);
+  expect(lines).toStrictEqual(['done subagent • opus-5-5 • 0%/200k • R30 W20 CH30% • 1 turn']);
 });
 
 test('hides the cache hit rate at 80% or above and from totals', () => {
@@ -1466,7 +1458,7 @@ test('hides the cache hit rate at 80% or above and from totals', () => {
     { label: 'step 1', exitCode: 0, usage: { ...usedUsage, cacheHitRate: 42 }, messages: [] },
     { label: 'step 2', exitCode: 0, usage: { ...usedUsage, cacheHitRate: 79.5 }, messages: [] },
   ]);
-  assert.deepEqual(lines, [
+  expect(lines).toStrictEqual([
     'done chain 2/2 steps • Total: R2k W600 • 4 turns',
     '  done step 1 • R1k W300 CH42% • 2 turns',
     '  done step 2 • R1k W300 • 2 turns',
@@ -1485,15 +1477,15 @@ async function renderFirstUpdate(params: Record<string, unknown>, expanded: bool
 
 test('shows a running single subagent as running, not succeeded', async () => {
   const collapsed = await renderFirstUpdate({ task: 'one' }, false);
-  assert.match(collapsed[0]!, /^running subagent/);
+  expect(collapsed[0]!).toMatch(/^running subagent/);
   const expanded = await renderFirstUpdate({ task: 'one' }, true);
-  assert.match(expanded[0]!, /^running subagent/);
+  expect(expanded[0]!).toMatch(/^running subagent/);
 });
 
 test('shows a running chain step as running, not succeeded', async () => {
   const lines = await renderFirstUpdate({ chain: [{ task: 'one' }, { task: 'two' }] }, false);
-  assert.match(lines[0]!, /^running chain 0\/2 steps/);
-  assert.match(lines[1]!, /^ {2}running step 1/);
+  expect(lines[0]!).toMatch(/^running chain 0\/2 steps/);
+  expect(lines[1]!).toMatch(/^ {2}running step 1/);
 });
 
 test('user viewing a chain that fails at step 2 sees the planned chain length', async () => {
@@ -1509,7 +1501,7 @@ test('user viewing a chain that fails at step 2 sees the planned chain length', 
     .renderResult(result, { expanded: false }, plainTheme)
     .render(200)
     .map((line) => line.trimEnd());
-  assert.match(lines[0]!, /^failed chain 1\/3 steps/);
+  expect(lines[0]!).toMatch(/^failed chain 1\/3 steps/);
 });
 
 test('kills a subagent that ignores SIGTERM after abort', { timeout: 10000 }, async () => {
@@ -1517,7 +1509,7 @@ test('kills a subagent that ignores SIGTERM after abort', { timeout: 10000 }, as
   const run = getTool().execute('1', { task: 'ignore-term' }, controller.signal, undefined, ctx);
   await waitFor(() => fs.existsSync(argsFile));
   controller.abort();
-  await assert.rejects(run, /aborted/);
+  await expect(run).rejects.toThrow(/aborted/);
 });
 
 test('user aborting a subagent stops the processes it started', async () => {
@@ -1532,8 +1524,8 @@ test('user aborting a subagent stops the processes it started', async () => {
   const childPid = await waitForPid(childPidFile);
   try {
     controller.abort();
-    await assert.rejects(run, /aborted/);
-    assert.equal(isProcessRunning(childPid), false);
+    await expect(run).rejects.toThrow(/aborted/);
+    expect(isProcessRunning(childPid)).toBe(false);
   } finally {
     killPid(childPid);
   }
@@ -1550,11 +1542,8 @@ test('user submitting an already cancelled parallel batch sees no running update
     (partial) => updates.push(partial.content[0]!.text),
     ctx,
   );
-  await assert.rejects(run, /aborted/);
-  assert.deepEqual(
-    updates.filter((text) => /\b[1-9]\d* running\b/.test(text)),
-    [],
-  );
+  await expect(run).rejects.toThrow(/aborted/);
+  expect(updates.filter((text) => /\b[1-9]\d* running\b/.test(text))).toStrictEqual([]);
 });
 
 test('user aborting a parallel batch rejects it', async () => {
@@ -1568,7 +1557,7 @@ test('user aborting a parallel batch rejects it', async () => {
   );
   await waitForPid(pidFile);
   controller.abort();
-  await assert.rejects(run, /aborted/);
+  await expect(run).rejects.toThrow(/aborted/);
 });
 
 test('user aborting a chain rejects it and does not start later steps', async () => {
@@ -1582,13 +1571,13 @@ test('user aborting a chain rejects it and does not start later steps', async ()
   );
   await waitForPid(pidFile);
   controller.abort();
-  await assert.rejects(run, /aborted/);
-  assert.equal(childCalls().length, 1);
+  await expect(run).rejects.toThrow(/aborted/);
+  expect(childCalls().length).toBe(1);
 });
 
 test('does not offer agent selection', () => {
   const properties = Object.keys(getTool().parameters.properties);
-  assert.deepEqual(properties.sort(), [
+  expect(properties.sort()).toStrictEqual([
     'background',
     'chain',
     'cwd',
@@ -1604,19 +1593,19 @@ test('does not offer agent selection', () => {
 test('model lists are offered at every subagent depth without subagent_options', () => {
   const toolNames = (depth: string) =>
     withEnv({ PI_SUBAGENT_DEPTH: depth }, () => [...loadExtension().tools.keys()]);
-  assert.equal(toolNames('0').includes('subagent_options'), false);
-  assert.equal(toolNames('1').includes('subagent_options'), false);
+  expect(toolNames('0').includes('subagent_options')).toBe(false);
+  expect(toolNames('1').includes('subagent_options')).toBe(false);
   for (const name of ['list_providers', 'list_models', 'search_models']) {
-    assert.equal(toolNames('0').includes(name), true);
-    assert.equal(toolNames('1').includes(name), true);
+    expect(toolNames('0').includes(name)).toBe(true);
+    expect(toolNames('1').includes(name)).toBe(true);
   }
 });
 
 test('the subagent tool no longer points the model at subagent_options', () => {
-  assert.doesNotMatch(getNamedTool('subagent').description, /subagent_options/);
-  assert.match(getNamedTool('subagent').description, /list_providers/);
-  assert.match(getNamedTool('subagent').description, /list_models/);
-  assert.match(getNamedTool('subagent').description, /search_models/);
+  expect(getNamedTool('subagent').description).not.toMatch(/subagent_options/);
+  expect(getNamedTool('subagent').description).toMatch(/list_providers/);
+  expect(getNamedTool('subagent').description).toMatch(/list_models/);
+  expect(getNamedTool('subagent').description).toMatch(/search_models/);
 });
 
 test('list_providers says when no providers have available models', async () => {
@@ -1624,7 +1613,7 @@ test('list_providers says when no providers have available models', async () => 
     ...ctx,
     modelRegistry: { getAvailable: () => [] },
   });
-  assert.equal(result.content[0]?.text, 'No providers with available models.');
+  expect(result.content[0]?.text).toBe('No providers with available models.');
 });
 
 test('list_providers lists each provider with available models once and sorted', async () => {
@@ -1638,7 +1627,7 @@ test('list_providers lists each provider with available models once and sorted',
       ],
     },
   });
-  assert.equal(result.content[0]?.text, ['anthropic', 'openai'].join('\n'));
+  expect(result.content[0]?.text).toBe(['anthropic', 'openai'].join('\n'));
 });
 
 test('list_models lists current defaults and the provider models with thinking levels', async () => {
@@ -1660,8 +1649,7 @@ test('list_models lists current defaults and the provider models with thinking l
     undefined,
     { ...ctx, modelRegistry },
   );
-  assert.deepEqual(
-    result.content[0]?.text,
+  expect(result.content[0]?.text).toStrictEqual(
     [
       'Current provider: anthropic',
       'Current model: claude-opus-5-5',
@@ -1694,8 +1682,7 @@ test('list_models says when a provider has no available models', async () => {
           : { modelRegistry }),
       },
     );
-    assert.deepEqual(
-      result.content[0]?.text,
+    expect(result.content[0]?.text).toStrictEqual(
       [
         `Current provider: ${provider === 'openai' ? 'openai' : 'anthropic'}`,
         `Current model: ${provider === 'openai' ? 'plain' : 'claude-opus-5-5'}`,
@@ -1719,8 +1706,8 @@ test('user listing models for a differently cased provider sees that provider’
     undefined,
     { ...ctx, modelRegistry },
   );
-  assert.doesNotMatch(result.content[0]?.text ?? '', /No available models/);
-  assert.match(result.content[0]?.text ?? '', /\n  claude-opus-5-5:/);
+  expect(result.content[0]?.text ?? '').not.toMatch(/No available models/);
+  expect(result.content[0]?.text ?? '').toMatch(/\n  claude-opus-5-5:/);
 });
 
 test('search_models matches provider and model id keywords with repeated tokens counted', async () => {
@@ -1743,15 +1730,13 @@ test('search_models matches provider and model id keywords with repeated tokens 
     );
     return result.content[0]?.text;
   };
-  assert.equal(await search('claude 5.5'), ['anthropic', '  claude-opus-5-5: off'].join('\n'));
-  assert.equal(await search('sol 6.2'), ['openai', '  sol-6-2: off'].join('\n'));
-  assert.equal(await search('astra 6.3'), ['google', '  astra-6-3: off'].join('\n'));
-  assert.equal(
-    await search('ANTHROPIC claude_sonnet'),
+  expect(await search('claude 5.5')).toBe(['anthropic', '  claude-opus-5-5: off'].join('\n'));
+  expect(await search('sol 6.2')).toBe(['openai', '  sol-6-2: off'].join('\n'));
+  expect(await search('astra 6.3')).toBe(['google', '  astra-6-3: off'].join('\n'));
+  expect(await search('ANTHROPIC claude_sonnet')).toBe(
     ['anthropic', '  claude-sonnet-4: off, minimal, low, medium, high'].join('\n'),
   );
-  assert.equal(
-    await search('anthropic'),
+  expect(await search('anthropic')).toBe(
     [
       'anthropic',
       '  claude-opus-4-5: off',
@@ -1759,7 +1744,7 @@ test('search_models matches provider and model id keywords with repeated tokens 
       '  claude-sonnet-4: off, minimal, low, medium, high',
     ].join('\n'),
   );
-  assert.equal(await search('claude 9.9'), 'No models match "claude 9.9".');
+  expect(await search('claude 9.9')).toBe('No models match "claude 9.9".');
 });
 
 test('returns at once from a background subagent and delivers its result as a follow-up', async () => {
@@ -1771,14 +1756,13 @@ test('returns at once from a background subagent and delivers its result as a fo
     undefined,
     ctx,
   );
-  assert.match(result.content[0]?.text ?? '', /^Started background subagent job 1\./);
-  assert.equal(sent.length, 0);
+  expect(result.content[0]?.text ?? '').toMatch(/^Started background subagent job 1\./);
+  expect(sent.length).toBe(0);
   await waitFor(() => sent.length === 1);
-  assert.deepEqual(sent[0]!.options, { triggerTurn: true, deliverAs: 'followUp' });
-  assert.equal(sent[0]!.message.customType, 'subagent-result');
-  assert.equal(sent[0]!.message.display, true);
-  assert.equal(
-    sent[0]!.message.content,
+  expect(sent[0]!.options).toStrictEqual({ triggerTurn: true, deliverAs: 'followUp' });
+  expect(sent[0]!.message.customType).toBe('subagent-result');
+  expect(sent[0]!.message.display).toBe(true);
+  expect(sent[0]!.message.content).toBe(
     'Background subagent job 1 finished:\n\ndone: Task: find bugs',
   );
 });
@@ -1794,8 +1778,8 @@ for (const mode of ['print', 'json'] as const) {
       { ...ctx, mode },
     );
     for (const handler of handlers['session_shutdown'] ?? []) await handler();
-    assert.equal(sent.length, 0);
-    assert.equal(result.content[0]?.text, 'done: Task: sum the invoice');
+    expect(sent.length).toBe(0);
+    expect(result.content[0]?.text).toBe('done: Task: sum the invoice');
   });
 }
 
@@ -1823,18 +1807,17 @@ test('user shutting down the session as a background subagent completes successf
   } finally {
     JSON.parse = originalParse;
   }
-  assert.equal(sent.length, 0);
+  expect(sent.length).toBe(0);
 });
 
 test('reports discarded truncated output in a background follow-up', async () => {
   const { tool, sent } = loadExtension();
   await tool.execute('1', { task: 'big-emoji', background: true }, undefined, undefined, ctx);
   await waitFor(() => sent.length === 1);
-  assert.match(
-    sent[0]!.message.content,
+  expect(sent[0]!.message.content).toMatch(
     /\[Output truncated: \d+ bytes omitted\. Omitted text was discarded\.\]/u,
   );
-  assert.doesNotMatch(sent[0]!.message.content, /tool details/);
+  expect(sent[0]!.message.content).not.toMatch(/tool details/);
 });
 
 test('reports discarded truncated output in a background chain follow-up', async () => {
@@ -1847,18 +1830,17 @@ test('reports discarded truncated output in a background chain follow-up', async
     ctx,
   );
   await waitFor(() => sent.length === 1);
-  assert.match(
-    sent[0]!.message.content,
+  expect(sent[0]!.message.content).toMatch(
     /\[Output truncated: \d+ bytes omitted\. Omitted text was discarded\.\]/u,
   );
-  assert.doesNotMatch(sent[0]!.message.content, /tool details/);
+  expect(sent[0]!.message.content).not.toMatch(/tool details/);
 });
 
 test('delivers a failed background subagent as failed', async () => {
   const { tool, sent } = loadExtension();
   await tool.execute('1', { task: 'crash', background: true }, undefined, undefined, ctx);
   await waitFor(() => sent.length === 1);
-  assert.match(sent[0]!.message.content, /^Background subagent job 1 failed:\n\nAgent failed/);
+  expect(sent[0]!.message.content).toMatch(/^Background subagent job 1 failed:\n\nAgent failed/);
 });
 
 test('user starting a background subagent that fails unexpectedly sees the status cleared and a failed follow-up', async () => {
@@ -1874,14 +1856,13 @@ test('user starting a background subagent that fails unexpectedly sees the statu
   };
   await tool.execute('1', { task: 'one', background: true }, undefined, undefined, uiCtx);
   await waitFor(() => sent.length === 1);
-  assert.deepEqual(sent[0]!.options, { triggerTurn: true, deliverAs: 'followUp' });
-  assert.equal(sent[0]!.message.customType, 'subagent-result');
-  assert.equal(sent[0]!.message.display, true);
-  assert.equal(
-    sent[0]!.message.content,
+  expect(sent[0]!.options).toStrictEqual({ triggerTurn: true, deliverAs: 'followUp' });
+  expect(sent[0]!.message.customType).toBe('subagent-result');
+  expect(sent[0]!.message.display).toBe(true);
+  expect(sent[0]!.message.content).toBe(
     'Background subagent job 1 failed:\n\ncannot read project trust',
   );
-  assert.deepEqual(statuses, ['1 subagent', undefined]);
+  expect(statuses).toStrictEqual(['1 subagent', undefined]);
 });
 
 test('runs parallel tasks in the background', async () => {
@@ -1894,7 +1875,7 @@ test('runs parallel tasks in the background', async () => {
     ctx,
   );
   await waitFor(() => sent.length === 1);
-  assert.match(sent[0]!.message.content, /finished:\n\nParallel: 2\/2 succeeded/);
+  expect(sent[0]!.message.content).toMatch(/finished:\n\nParallel: 2\/2 succeeded/);
 });
 
 test('keeps a failing background parallel job tracked until its sibling exits', async () => {
@@ -1929,15 +1910,14 @@ test('keeps a failing background parallel job tracked until its sibling exits', 
     await waitFor(() => failed);
     await new Promise((resolve) => setTimeout(resolve, 50));
     const pid = await waitForPid(pidFile);
-    assert.equal(sent.length, 0);
-    assert.deepEqual(statuses, ['1 subagent']);
+    expect(sent.length).toBe(0);
+    expect(statuses).toStrictEqual(['1 subagent']);
     process.kill(pid, 0);
     fs.writeFileSync(path.join(binDir, 'release-hold'), '');
     await waitFor(() => sent.length === 1);
-    assert.throws(() => process.kill(pid, 0));
-    assert.deepEqual(statuses, ['1 subagent', undefined]);
-    assert.match(
-      sent[0]!.message.content,
+    expect(() => process.kill(pid, 0)).toThrow();
+    expect(statuses).toStrictEqual(['1 subagent', undefined]);
+    expect(sent[0]!.message.content).toMatch(
       /^Background subagent job 1 failed:\n\ncannot read api key/,
     );
   } finally {
@@ -1952,7 +1932,7 @@ test('keeps a background subagent running when the tool call is aborted', async 
   await tool.execute('1', { task: 'one', background: true }, controller.signal, undefined, ctx);
   controller.abort();
   await waitFor(() => sent.length === 1);
-  assert.match(sent[0]!.message.content, /finished:\n\ndone: Task: one$/);
+  expect(sent[0]!.message.content).toMatch(/finished:\n\ndone: Task: one$/);
 });
 
 test('shows running background subagents in the status line', async () => {
@@ -1966,7 +1946,7 @@ test('shows running background subagents in the status line', async () => {
   await tool.execute('1', { task: 'one', background: true }, undefined, undefined, uiCtx);
   await tool.execute('2', { task: 'two', background: true }, undefined, undefined, uiCtx);
   await waitFor(() => sent.length === 2);
-  assert.deepEqual(statuses, ['1 subagent', '2 subagents', '1 subagent', undefined]);
+  expect(statuses).toStrictEqual(['1 subagent', '2 subagents', '1 subagent', undefined]);
 });
 
 test('refuses more than 5 running background subagents', async () => {
@@ -1981,8 +1961,8 @@ test('refuses more than 5 running background subagents', async () => {
     ctx,
   );
   for (const handler of handlers['session_shutdown'] ?? []) await handler();
-  assert.equal(result.isError, true);
-  assert.match(result.content[0]?.text ?? '', /5 background subagent jobs are already running/);
+  expect(result.isError).toBe(true);
+  expect(result.content[0]?.text ?? '').toMatch(/5 background subagent jobs are already running/);
 });
 
 test(
@@ -1999,8 +1979,8 @@ test(
     );
     const pid = await waitForPid(pidFile);
     for (const handler of handlers['session_shutdown'] ?? []) await handler();
-    assert.throws(() => process.kill(pid, 0));
-    assert.equal(sent.length, 0);
+    expect(() => process.kill(pid, 0)).toThrow();
+    expect(sent.length).toBe(0);
   },
 );
 
@@ -2018,7 +1998,7 @@ test('stops background subagents when the session shuts down', async () => {
     }
   });
   await new Promise((r) => setTimeout(r, 50));
-  assert.equal(sent.length, 0);
+  expect(sent.length).toBe(0);
 });
 
 test('user shutting down the session stops processes started by a background subagent', async () => {
@@ -2033,7 +2013,7 @@ test('user shutting down the session stops processes started by a background sub
   const childPid = await waitForPid(childPidFile);
   try {
     for (const handler of handlers['session_shutdown'] ?? []) await handler();
-    assert.equal(isProcessRunning(childPid), false);
+    expect(isProcessRunning(childPid)).toBe(false);
   } finally {
     killPid(childPid);
   }
@@ -2042,7 +2022,8 @@ test('user shutting down the session stops processes started by a background sub
 function loadExtensionWithBash() {
   const loaded = loadExtension();
   const bashTool = loaded.tools.get('background_bash');
-  assert.ok(bashTool);
+  expect(bashTool).toBeTruthy();
+  if (!bashTool) throw new Error('background_bash tool not registered');
   return { ...loaded, bashTool };
 }
 
@@ -2053,20 +2034,21 @@ function parseBackgroundBashStart(result: { content: { type: string; text: strin
   const match = (result.content[0]?.text ?? '').match(
     /^Started background command job \d+ \(pid (\d+)\)\. Output is logged at (.*)\.$/,
   );
-  assert.ok(match, `unexpected start message: ${result.content[0]?.text}`);
+  expect(match).toBeTruthy();
+  if (!match) throw new Error('background command start line did not match');
   return { pid: Number(match[1]), logPath: match[2]! };
 }
 
 test('user starting a background command gets its pid and log path without waiting for it to finish', async () => {
   const { bashTool, sent, handlers } = loadExtensionWithBash();
   const result = await bashTool.execute('1', { command: 'sleep 5' }, undefined, undefined, ctx);
-  assert.equal(result.isError, undefined);
+  expect(result.isError).toBe(undefined);
   const { pid, logPath } = parseBackgroundBashStart(result);
-  assert.ok(fs.existsSync(logPath));
-  assert.doesNotThrow(() => process.kill(pid, 0));
-  assert.equal(sent.length, 0);
+  expect(fs.existsSync(logPath)).toBeTruthy();
+  expect(() => process.kill(pid, 0)).not.toThrow();
+  expect(sent.length).toBe(0);
   for (const handler of handlers['session_shutdown'] ?? []) await handler();
-  assert.throws(() => process.kill(pid, 0));
+  expect(() => process.kill(pid, 0)).toThrow();
 });
 
 test('user reading the log path of a running background command sees its stdout and stderr, and still can after it exits', async () => {
@@ -2080,12 +2062,12 @@ test('user reading the log path of a running background command sees its stdout 
   );
   const { logPath } = parseBackgroundBashStart(result);
   await waitFor(() => fs.readFileSync(logPath, 'utf8').includes('err-early'));
-  assert.equal(sent.length, 0);
+  expect(sent.length).toBe(0);
   const early = fs.readFileSync(logPath, 'utf8');
-  assert.ok(early.includes('out-early') && early.includes('err-early'));
+  expect(early.includes('out-early') && early.includes('err-early')).toBeTruthy();
   await waitFor(() => sent.length === 1);
   const late = fs.readFileSync(logPath, 'utf8');
-  assert.ok(late.includes('out-late') && late.includes('err-late'));
+  expect(late.includes('out-late') && late.includes('err-late')).toBeTruthy();
 });
 
 test('user running a high-output background command sees a bounded log that records truncation while running and after exit', async () => {
@@ -2105,17 +2087,17 @@ test('user running a high-output background command sees a bounded log that reco
   const maxLogBytes = 10 * 1024 * 1024;
   try {
     await waitFor(() => fs.readFileSync(logPath, 'utf8').includes('output truncated'));
-    assert.equal(sent.length, 0);
-    assert.ok(fs.statSync(logPath).size <= maxLogBytes);
-    assert.ok(fs.readFileSync(logPath, 'utf8').includes('output truncated'));
+    expect(sent.length).toBe(0);
+    expect(fs.statSync(logPath).size <= maxLogBytes).toBeTruthy();
+    expect(fs.readFileSync(logPath, 'utf8').includes('output truncated')).toBeTruthy();
   } finally {
     fs.writeFileSync(release, '');
   }
   await waitFor(() => sent.length === 1);
   const finishedLog = fs.readFileSync(logPath, 'utf8');
-  assert.ok(fs.statSync(logPath).size <= maxLogBytes);
-  assert.ok(finishedLog.includes('output truncated'));
-  assert.ok(fs.existsSync(path.dirname(logPath)));
+  expect(fs.statSync(logPath).size <= maxLogBytes).toBeTruthy();
+  expect(finishedLog.includes('output truncated')).toBeTruthy();
+  expect(fs.existsSync(path.dirname(logPath))).toBeTruthy();
 });
 
 test('user getting a background command completion notice is not delayed by a detached descendant holding its output open', async (testContext) => {
@@ -2130,7 +2112,7 @@ test('user getting a background command completion notice is not delayed by a de
     ctx,
   );
   const { logPath } = parseBackgroundBashStart(result);
-  testContext.after(() => {
+  testContext.onTestFinished(() => {
     const pid = Number(fs.readFileSync(logPath, 'utf8').trim());
     if (Number.isInteger(pid) && pid > 0) {
       try {
@@ -2142,22 +2124,22 @@ test('user getting a background command completion notice is not delayed by a de
   });
   await waitFor(() => /^\d+\n/.test(fs.readFileSync(logPath, 'utf8')));
   await waitFor(() => sent.length === 1);
-  assert.match(sent[0]!.message.content, /exited with code 0\./);
+  expect(sent[0]!.message.content).toMatch(/exited with code 0\./);
 });
 
 test('delivers a background command completion notice with its exit code without starting a model turn', async () => {
   const { bashTool, sent } = loadExtensionWithBash();
   await bashTool.execute('1', { command: 'exit 3' }, undefined, undefined, ctx);
   await waitFor(() => sent.length === 1);
-  assert.match(sent[0]!.message.content, /exited with code 3\./);
-  assert.deepEqual(sent[0]!.options, { triggerTurn: false, deliverAs: 'followUp' });
+  expect(sent[0]!.message.content).toMatch(/exited with code 3\./);
+  expect(sent[0]!.options).toStrictEqual({ triggerTurn: false, deliverAs: 'followUp' });
 });
 
 test('reports the terminating signal of a background command that has no exit code', async () => {
   const { bashTool, sent } = loadExtensionWithBash();
   await bashTool.execute('1', { command: 'kill -TERM $$' }, undefined, undefined, ctx);
   await waitFor(() => sent.length === 1);
-  assert.match(sent[0]!.message.content, /was terminated by signal SIGTERM\./);
+  expect(sent[0]!.message.content).toMatch(/was terminated by signal SIGTERM\./);
 });
 
 test('user starting a background command that cannot be launched sees the failure instead of a pid', async () => {
@@ -2166,9 +2148,9 @@ test('user starting a background command that cannot be launched sees the failur
     ...ctx,
     cwd: path.join(binDir, 'no-such-dir'),
   });
-  assert.equal(result.isError, true);
-  assert.match(result.content[0]?.text ?? '', /^Failed to start the background command: /);
-  assert.equal(sent.length, 0);
+  expect(result.isError).toBe(true);
+  expect(result.content[0]?.text ?? '').toMatch(/^Failed to start the background command: /);
+  expect(sent.length).toBe(0);
 });
 
 for (const mode of ['print', 'json'] as const) {
@@ -2185,7 +2167,7 @@ for (const mode of ['print', 'json'] as const) {
     );
     for (const handler of handlers['session_shutdown'] ?? []) await handler();
     await new Promise((resolve) => setTimeout(resolve, 1000));
-    assert.equal(fs.existsSync(marker) && fs.readFileSync(marker, 'utf8'), 'built\n');
+    expect(fs.existsSync(marker) && fs.readFileSync(marker, 'utf8')).toBe('built\n');
   });
 
   test(`user running a background command in ${mode} mode gets its exit code and log path as the result`, async () => {
@@ -2199,9 +2181,10 @@ for (const mode of ['print', 'json'] as const) {
     );
     const text = result.content[0]?.text ?? '';
     const match = text.match(/exited with code 3\. Output: (\S+)$/);
-    assert.ok(match, text);
-    assert.equal(fs.readFileSync(match[1]!, 'utf8'), 'done\n');
-    assert.equal(sent.length, 0);
+    expect(match).toBeTruthy();
+    if (!match) throw new Error('background command exit line did not match');
+    expect(fs.readFileSync(match[1]!, 'utf8')).toBe('done\n');
+    expect(sent.length).toBe(0);
   });
 
   test(`user aborting a background command in ${mode} mode stops it`, async () => {
@@ -2213,8 +2196,8 @@ for (const mode of ['print', 'json'] as const) {
     });
     setTimeout(() => controller.abort(), 200);
     const result = await running;
-    assert.match(result.content[0]?.text ?? '', /was terminated by signal SIGTERM\./);
-    assert.equal(sent.length, 0);
+    expect(result.content[0]?.text ?? '').toMatch(/was terminated by signal SIGTERM\./);
+    expect(sent.length).toBe(0);
   });
 }
 
@@ -2239,12 +2222,12 @@ test('user shutting down the session stops an ordinary background command prompt
     ctx,
   );
   const childPid = await waitForPid(childPidFile);
-  assert.ok(isProcessRunning(childPid));
+  expect(isProcessRunning(childPid)).toBeTruthy();
   const startedAt = performance.now();
   for (const handler of handlers['session_shutdown'] ?? []) await handler();
-  assert.ok(performance.now() - startedAt < 4000, 'shutdown waited for the grace period');
-  assert.equal(isProcessRunning(childPid), false);
-  assert.equal(sent.length, 0);
+  expect(performance.now() - startedAt < 4000).toBeTruthy();
+  expect(isProcessRunning(childPid)).toBe(false);
+  expect(sent.length).toBe(0);
 });
 
 for (const bashExitsBeforeShutdown of [false, true]) {
@@ -2264,7 +2247,7 @@ for (const bashExitsBeforeShutdown of [false, true]) {
         ctx,
       );
       const { pid, logPath } = parseBackgroundBashStart(result);
-      testContext.after(() => {
+      testContext.onTestFinished(() => {
         try {
           process.kill(-pid, 'SIGKILL');
         } catch (error) {
@@ -2276,22 +2259,18 @@ for (const bashExitsBeforeShutdown of [false, true]) {
       const childPid = Number(readLog().trim());
       if (bashExitsBeforeShutdown) {
         await waitFor(() => sent.length === 1);
-        assert.match(sent[0]!.message.content, /exited with code 0\./);
+        expect(sent[0]!.message.content).toMatch(/exited with code 0\./);
       }
 
       const shutdown = Promise.all(
         (handlers['session_shutdown'] ?? []).map((handler) => handler()),
       );
       await waitFor(() => !isProcessRunning(pid));
-      assert.ok(isProcessRunning(childPid), 'descendant stopped before Bash exited');
+      expect(isProcessRunning(childPid)).toBeTruthy();
       await shutdown;
 
-      assert.equal(
-        isProcessRunning(childPid),
-        false,
-        'descendant was still running after shutdown',
-      );
-      assert.equal(sent.length, bashExitsBeforeShutdown ? 1 : 0);
+      expect(isProcessRunning(childPid), 'descendant was still running after shutdown').toBe(false);
+      expect(sent.length).toBe(bashExitsBeforeShutdown ? 1 : 0);
     },
   );
 }
@@ -2315,11 +2294,11 @@ test(
       ctx,
     );
     const detachedPid = await waitForPid(pidFile);
-    testContext.after(() => killPid(detachedPid));
+    testContext.onTestFinished(() => killPid(detachedPid));
     await waitFor(() => sent.length === 1);
-    assert.ok(isProcessRunning(detachedPid), 'detached descendant stopped before shutdown');
+    expect(isProcessRunning(detachedPid)).toBeTruthy();
     for (const handler of handlers['session_shutdown'] ?? []) await handler();
-    assert.equal(isProcessRunning(detachedPid), false, 'detached descendant survived shutdown');
+    expect(isProcessRunning(detachedPid), 'detached descendant survived shutdown').toBe(false);
   },
 );
 
@@ -2339,23 +2318,23 @@ for (const mode of ['print', 'json'] as const) {
         { ...ctx, mode },
       );
       const detachedPid = await waitForPid(pidFile);
-      testContext.after(() => killPid(detachedPid));
-      assert.ok(isProcessRunning(detachedPid), 'detached descendant stopped before shutdown');
+      testContext.onTestFinished(() => killPid(detachedPid));
+      expect(isProcessRunning(detachedPid)).toBeTruthy();
       for (const handler of handlers['session_shutdown'] ?? []) await handler();
-      assert.equal(isProcessRunning(detachedPid), false, 'detached descendant survived shutdown');
+      expect(isProcessRunning(detachedPid), 'detached descendant survived shutdown').toBe(false);
     },
   );
 }
 
 test('passes depth 1 and the default max depth of 2 to a subagent', async () => {
   await loadExtension().tool.execute('1', { task: 'one' }, undefined, undefined, ctx);
-  assert.deepEqual(childEnvs(), [{ depth: '1', maxDepth: '2' }]);
+  expect(childEnvs()).toStrictEqual([{ depth: '1', maxDepth: '2' }]);
 });
 
 test('reads the max depth from subagent.maxDepth in settings', async () => {
   const { tool } = loadExtension({ subagent: { maxDepth: 3 } });
   await tool.execute('1', { task: 'one' }, undefined, undefined, ctx);
-  assert.deepEqual(childEnvs(), [{ depth: '1', maxDepth: '3' }]);
+  expect(childEnvs()).toStrictEqual([{ depth: '1', maxDepth: '3' }]);
 });
 
 test('passes the inherited max depth on to nested subagents', async () => {
@@ -2363,28 +2342,21 @@ test('passes the inherited max depth on to nested subagents', async () => {
     loadExtension({ subagent: { maxDepth: 5 } }),
   );
   await tool.execute('1', { task: 'one' }, undefined, undefined, ctx);
-  assert.deepEqual(childEnvs(), [{ depth: '2', maxDepth: '3' }]);
+  expect(childEnvs()).toStrictEqual([{ depth: '2', maxDepth: '3' }]);
 });
 
 test('does not offer the subagent tool at the max depth', () => {
-  assert.equal(
-    withEnv({ PI_SUBAGENT_DEPTH: '1', PI_SUBAGENT_MAX_DEPTH: '2' }, registersTool),
-    true,
-  );
-  assert.equal(
-    withEnv({ PI_SUBAGENT_DEPTH: '2', PI_SUBAGENT_MAX_DEPTH: '2' }, registersTool),
+  expect(withEnv({ PI_SUBAGENT_DEPTH: '1', PI_SUBAGENT_MAX_DEPTH: '2' }, registersTool)).toBe(true);
+  expect(withEnv({ PI_SUBAGENT_DEPTH: '2', PI_SUBAGENT_MAX_DEPTH: '2' }, registersTool)).toBe(
     false,
   );
 });
 
 test('treats a max depth of 0 as unlimited', async () => {
-  assert.equal(
-    withEnv({ PI_SUBAGENT_DEPTH: '9', PI_SUBAGENT_MAX_DEPTH: '0' }, registersTool),
-    true,
-  );
+  expect(withEnv({ PI_SUBAGENT_DEPTH: '9', PI_SUBAGENT_MAX_DEPTH: '0' }, registersTool)).toBe(true);
   const { tool } = loadExtension({ subagent: { maxDepth: 0 } });
   await tool.execute('1', { task: 'one' }, undefined, undefined, ctx);
-  assert.deepEqual(childEnvs(), [{ depth: '1', maxDepth: '0' }]);
+  expect(childEnvs()).toStrictEqual([{ depth: '1', maxDepth: '0' }]);
 });
 
 test('reports an invalid max depth and uses the default', async () => {
@@ -2396,16 +2368,16 @@ test('reports an invalid max depth and uses the default', async () => {
     ui: { notify: (message: string, type: string) => notices.push([message, type]) },
   };
   for (const handler of handlers['session_start'] ?? []) await handler({}, uiCtx);
-  assert.deepEqual(notices, [
+  expect(notices).toStrictEqual([
     ['subagent.maxDepth must be a whole number of 0 or more. Using the default of 2.', 'error'],
   ]);
   await tool.execute('1', { task: 'one' }, undefined, undefined, ctx);
-  assert.deepEqual(childEnvs(), [{ depth: '1', maxDepth: '2' }]);
+  expect(childEnvs()).toStrictEqual([{ depth: '1', maxDepth: '2' }]);
 });
 
 test('does not run subagents in the background inside a subagent', async () => {
   const { tool, sent } = withEnv({ PI_SUBAGENT_DEPTH: '1' }, () => loadExtension());
-  assert.equal('background' in tool.parameters.properties, false);
+  expect('background' in tool.parameters.properties).toBe(false);
   const result = await tool.execute(
     '1',
     { task: 'one', background: true },
@@ -2413,8 +2385,8 @@ test('does not run subagents in the background inside a subagent', async () => {
     undefined,
     ctx,
   );
-  assert.equal(result.content[0]?.text, 'done: Task: one');
-  assert.equal(sent.length, 0);
+  expect(result.content[0]?.text).toBe('done: Task: one');
+  expect(sent.length).toBe(0);
 });
 
 test('does not offer the background_bash tool inside a subagent', () => {
@@ -2429,8 +2401,8 @@ test('does not offer the background_bash tool inside a subagent', () => {
     extension(pi);
     return registered;
   };
-  assert.equal(registersBashTool(), true);
-  assert.equal(withEnv({ PI_SUBAGENT_DEPTH: '1' }, registersBashTool), false);
+  expect(registersBashTool()).toBe(true);
+  expect(withEnv({ PI_SUBAGENT_DEPTH: '1' }, registersBashTool)).toBe(false);
 });
 
 test('search_models finds models by a keyword after a slash in the model id', async () => {
@@ -2446,8 +2418,7 @@ test('search_models finds models by a keyword after a slash in the model id', as
     undefined,
     { ...ctx, modelRegistry },
   );
-  assert.equal(
-    result.content[0]?.text,
+  expect(result.content[0]?.text).toBe(
     ['openrouter', '  anthropic/claude-opus-5-5: off'].join('\n'),
   );
 });
