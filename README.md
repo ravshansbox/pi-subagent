@@ -32,7 +32,7 @@ Subagents whose working directory matches the parent's receive the parent's proj
 Before choosing overrides, the model can use three tools to see which providers and models subagents can use:
 
 - `list_providers`: lists providers that have at least one available model.
-- `list_models`: takes a `provider` and lists its available models with their supported thinking levels, along with the current provider, model and thinking level.
+- `list_models`: takes a `provider` and lists its available models with their supported thinking levels, along with the current provider, model and thinking level. Provider names match case-insensitively.
 - `search_models`: takes `keywords` and lists matching models grouped by provider with their supported thinking levels. Keywords match provider and model ids case-insensitively, and every keyword must match. Spaces, dots, hyphens, underscores and slashes separate words, so `claude 5.5` matches `claude-opus-5-5` and `sol 6.2` matches `sol-6-2`.
 
 The collapsed result shows one line per subagent, with its status (`running`, `done` or `failed`) and usage, or the first line of its error. Tasks waiting for a free slot appear as `queued` in both the progress count and the task list. A task appears as `running` once its process starts. If a parallel worker fails with an error, the other running subagents are stopped, queued tasks do not start, and the error is reported once the other workers have exited. Press Ctrl+O to expand it and see the full error message next to the failed task or step. If the error message is missing or blank, the expanded result shows the captured standard error (stderr).

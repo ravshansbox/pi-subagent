@@ -1433,6 +1433,21 @@ test('list_models says when a provider has no available models', async () => {
   }
 });
 
+test('user listing models for a differently cased provider sees that provider’s models', async () => {
+  const modelRegistry = {
+    getAvailable: () => [{ provider: 'anthropic', id: 'claude-opus-5-5', reasoning: true }],
+  };
+  const result = await getNamedTool('list_models').execute(
+    '1',
+    { provider: 'Anthropic' },
+    undefined,
+    undefined,
+    { ...ctx, modelRegistry },
+  );
+  assert.doesNotMatch(result.content[0]?.text ?? '', /No available models/);
+  assert.match(result.content[0]?.text ?? '', /\n  claude-opus-5-5:/);
+});
+
 test('search_models matches provider and model id keywords with repeated tokens counted', async () => {
   const modelRegistry = {
     getAvailable: () => [

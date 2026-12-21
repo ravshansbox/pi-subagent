@@ -1026,7 +1026,7 @@ function listProviders(ctx: ExtensionContext): string {
 function listModels(params: Static<typeof ListModelsParams>, ctx: ExtensionContext): string {
   const models = ctx.modelRegistry
     .getAvailable()
-    .filter((model) => model.provider === params.provider);
+    .filter((model) => model.provider.toLowerCase() === params.provider.toLowerCase());
   if (models.length === 0) {
     return [
       ...currentSettingsSummary(ctx),
