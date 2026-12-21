@@ -14,6 +14,7 @@ import {
   type ExtensionAPI,
   type ExtensionContext,
   formatReadLineRange,
+  getAgentDir,
   getMarkdownTheme,
   getShellConfig,
   isToolCallEventType,
@@ -893,6 +894,17 @@ function createJobEnvironment(marker: string, shellRecord: JobShellRecord): Node
       ? `${inheritedFiles},${shellRecord.file}`
       : shellRecord.file,
   };
+}
+
+function withPiBinDir(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const binDir = path.join(getAgentDir(), 'bin');
+  const pathKey = Object.keys(env).find((key) => key.toLowerCase() === 'path') ?? 'PATH';
+  const currentPath = env[pathKey] ?? '';
+  const pathEntries = currentPath.split(path.delimiter).filter(Boolean);
+  const updatedPath = pathEntries.includes(binDir)
+    ? currentPath
+    : [binDir, currentPath].filter(Boolean).join(path.delimiter);
+  return { ...env, [pathKey]: updatedPath };
 }
 
 interface BackgroundBashJob extends TrackedProcessJob {
@@ -2207,7 +2219,7 @@ export default function (pi: ExtensionAPI) {
         };
         const marker = randomUUID();
         const shellRecord = createJobShellRecord();
-        const env = createJobEnvironment(marker, shellRecord);
+        const env = withPiBinDir(createJobEnvironment(marker, shellRecord));
         const recordCommand = recordShellPidCommand(env);
         const gateCommand = process.platform === 'darwin' ? waitForJobGateCommand(shellRecord) : '';
         const command = [settings.shellCommandPrefix, recordCommand, gateCommand, params.command]
