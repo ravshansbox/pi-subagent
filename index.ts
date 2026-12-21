@@ -2256,16 +2256,48 @@ export default function (pi: ExtensionAPI) {
         const recordCommand = recordShellPidCommand(env);
         const signalCommand = forwardShellSignalsCommand();
         const gateCommand = process.platform === 'darwin' ? waitForJobGateCommand(shellRecord) : '';
-        const wrappedCommand = `{\n:\n${params.command}\n} &\nwait $!`;
-        const command = [
-          settings.shellCommandPrefix,
-          recordCommand,
-          signalCommand,
-          gateCommand,
-          wrappedCommand,
-        ]
+        const innerCommand = [settings.shellCommandPrefix, params.command]
           .filter(Boolean)
           .join('\n');
+        const helperScript = [
+          `const { spawn } = require('node:child_process');`,
+          `const os = require('node:os');`,
+          `const child = spawn(process.env.PI_BACKGROUND_BASH_SHELL, [...JSON.parse(process.env.PI_BACKGROUND_BASH_SHELL_ARGS), process.env.PI_BACKGROUND_BASH_COMMAND], { stdio: 'inherit' });`,
+          `child.on('error', (error) => { console.error(error.message); process.exit(1); });`,
+          `child.on('exit', (code, signal) => {`,
+          `  if (signal) process.exit(128 + (os.constants.signals[signal] || 0));`,
+          `  process.exit(code ?? 1);`,
+          `});`,
+        ].join('\n');
+        const command =
+          process.platform === 'win32'
+            ? [
+                settings.shellCommandPrefix,
+                recordCommand,
+                signalCommand,
+                gateCommand,
+                params.command,
+              ]
+                .filter(Boolean)
+                .join('\n')
+            : [
+                recordCommand,
+                signalCommand,
+                gateCommand,
+                `${shellQuote(process.execPath)} -e ${shellQuote(helperScript)} &`,
+                `wait $!`,
+                `status=$?`,
+                `trap - TERM HUP INT`,
+                `if [ "$status" -gt 128 ]; then kill -s "$((status - 128))" $$; fi`,
+                `exit "$status"`,
+              ]
+                .filter(Boolean)
+                .join('\n');
+        if (process.platform !== 'win32') {
+          env['PI_BACKGROUND_BASH_SHELL'] = shellConfig.shell;
+          env['PI_BACKGROUND_BASH_SHELL_ARGS'] = JSON.stringify(shellConfig.args);
+          env['PI_BACKGROUND_BASH_COMMAND'] = innerCommand;
+        }
         const transport = shellConfig.commandTransport ?? 'argv';
         const spawnArgs = transport === 'argv' ? [...shellConfig.args, command] : shellConfig.args;
         const spawnEnv = transport === 'env' ? { ...env, [SHELL_COMMAND_ENV_VAR]: command } : env;

@@ -181,3 +181,58 @@ test(
     }
   },
 );
+
+test(
+  'user sending SIGTERM to the background_bash pid stops a command that has a later command',
+  { timeout: 10000, skip: process.platform === 'win32' },
+  async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-subagent-bg-pid-chain-'));
+    const childPidFile = path.join(directory, 'child.pid');
+    const { bashTool, handlers } = setupBackgroundBash();
+    const ctx = {
+      cwd: directory,
+      hasUI: false,
+      mode: 'tui',
+      model: { provider: 'p', id: 'm', contextWindow: 1000 },
+      thinkingLevel: 'off',
+      isProjectTrusted: () => true,
+    };
+    let returnedPid: number | undefined;
+    let childPid: number | undefined;
+    try {
+      const result = await bashTool.execute(
+        '1',
+        {
+          command: `sh -c 'echo $$ > ${JSON.stringify(childPidFile)}; exec sleep 60'; echo done`,
+        },
+        undefined,
+        undefined,
+        ctx,
+      );
+      expect(result.isError, result.content[0]?.text).toBe(undefined);
+      const match = (result.content[0]?.text ?? '').match(/\(pid (\d+)\)/);
+      expect(match).toBeTruthy();
+      returnedPid = Number(match[1]);
+      childPid = await waitForPid(childPidFile);
+      expect(isProcessRunning(childPid), 'the command did not start').toBe(true);
+      process.kill(returnedPid, 'SIGTERM');
+      for (let attempt = 0; attempt < 100 && isProcessRunning(childPid); attempt++)
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(
+        isProcessRunning(childPid),
+        'the command survived when the user stopped the returned pid',
+      ).toBe(false);
+    } finally {
+      for (const pid of [childPid, returnedPid])
+        if (pid !== undefined) {
+          try {
+            process.kill(pid, 'SIGKILL');
+          } catch {
+            // The process may already have stopped.
+          }
+        }
+      for (const handler of handlers['session_shutdown'] ?? []) await handler();
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  },
+);
