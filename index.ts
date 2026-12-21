@@ -46,12 +46,12 @@ const MAX_OUTPUT_BYTES_LIMIT = 1024 * 1024;
 const STDERR_CAP = 50 * 1024;
 const DEFAULT_MAX_DEPTH = 2;
 const SHUTDOWN_GRACE_MS = 5000;
-const BASH_JOB_POLL_MS = 50;
+const JOB_POLL_MS = 50;
 const BASH_DESCENDANT_POLL_MS = 100;
 const BASH_STREAM_CLOSE_GRACE_MS = 100;
 const EXITED_BASH_JOB_POLL_MS = 1000;
 const MAX_BACKGROUND_BASH_LOG_BYTES = 10 * 1024 * 1024;
-const BACKGROUND_BASH_JOB_ENV = 'PI_SUBAGENT_BACKGROUND_BASH_JOB';
+const PROCESS_JOB_ENV = 'PI_SUBAGENT_PROCESS_JOB';
 const BACKGROUND_BASH_TRUNCATION_NOTICE = '\n[output truncated: log limit of 10 MiB reached]\n';
 const execFileAsync = promisify(execFile);
 
@@ -516,6 +516,7 @@ async function runSingleAgent({
       : undefined;
   if (signal?.aborted) throw new Error('Subagent was aborted');
   let wasAborted = false;
+  const marker = randomUUID();
 
   const exitCode = await new Promise<number>((resolve) => {
     const invocation = getPiInvocation(args, Boolean(runtimeKey));
@@ -525,10 +526,13 @@ async function runSingleAgent({
         ...process.env,
         PI_SUBAGENT_DEPTH: String(settings.depth + 1),
         PI_SUBAGENT_MAX_DEPTH: String(settings.maxDepth),
+        [PROCESS_JOB_ENV]: marker,
       },
       shell: false,
+      detached: true,
       stdio: runtimeKey ? ['pipe', 'pipe', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe'],
     });
+    const job: TrackedProcessJob = { child: proc, marker, trackedPids: new Map() };
     const keyPipe = proc.stdio[3];
     if (keyPipe instanceof Writable) {
       keyPipe.on('error', () => {});
@@ -538,18 +542,15 @@ async function runSingleAgent({
     proc.stdin.on('error', () => {});
     proc.stdin.end(`Task: ${task}`);
     let buffer = '';
-    let killTimer: NodeJS.Timeout | undefined;
-    const killProc = () => {
+    let stopPromise: Promise<void> | undefined;
+    const stop = () => {
       wasAborted = true;
-      proc.kill('SIGTERM');
-      killTimer = setTimeout(() => {
-        if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
-      }, SHUTDOWN_GRACE_MS);
+      stopPromise ??= stopJob(job);
     };
-    signal?.addEventListener('abort', killProc, { once: true });
+    if (signal?.aborted) stop();
+    else signal?.addEventListener('abort', stop, { once: true });
     const stopWatchingAbort = () => {
-      signal?.removeEventListener('abort', killProc);
-      clearTimeout(killTimer);
+      signal?.removeEventListener('abort', stop);
     };
     proc.stdout.setEncoding('utf8');
     proc.stderr.setEncoding('utf8');
@@ -602,13 +603,17 @@ async function runSingleAgent({
     proc.on('close', (code) => {
       stopWatchingAbort();
       if (buffer.trim()) processLine(buffer);
-      resolve(code ?? 1);
+      const finish = () => resolve(code ?? 1);
+      if (stopPromise) void stopPromise.finally(finish);
+      else finish();
     });
 
     proc.on('error', (error) => {
       stopWatchingAbort();
       currentResult.errorMessage = error.message;
-      resolve(1);
+      const finish = () => resolve(1);
+      if (stopPromise) void stopPromise.finally(finish);
+      else finish();
     });
   });
 
@@ -693,11 +698,14 @@ const BackgroundBashParams = Type.Object({
   command: Type.String({ description: 'Bash command to run in the background' }),
 });
 
-interface BackgroundBashJob {
+interface TrackedProcessJob {
   child: ChildProcess;
-  exited: Promise<void>;
   marker: string;
   trackedPids: Map<number, string>;
+}
+
+interface BackgroundBashJob extends TrackedProcessJob {
+  exited: Promise<void>;
 }
 
 interface ProcessEntry {
@@ -740,8 +748,8 @@ async function readProcessTable(): Promise<Map<number, ProcessEntry> | undefined
   }
 }
 
-async function listBackgroundBashMarkerPids(marker: string): Promise<Set<number> | undefined> {
-  const assignment = `${BACKGROUND_BASH_JOB_ENV}=${marker}`;
+async function listJobMarkerPids(marker: string): Promise<Set<number> | undefined> {
+  const assignment = `${PROCESS_JOB_ENV}=${marker}`;
   if (process.platform === 'linux') {
     try {
       const pids = new Set<number>();
@@ -786,8 +794,8 @@ async function listBackgroundBashMarkerPids(marker: string): Promise<Set<number>
   }
 }
 
-function collectBackgroundBashPids(
-  job: BackgroundBashJob,
+function collectJobPids(
+  job: TrackedProcessJob,
   table: Map<number, ProcessEntry>,
   markerPids: Set<number>,
 ): Set<number> {
@@ -817,14 +825,12 @@ function collectBackgroundBashPids(
   return pids;
 }
 
-async function hasLiveBackgroundBashDescendants(
-  job: BackgroundBashJob,
-): Promise<boolean | undefined> {
+async function hasLiveJobDescendants(job: TrackedProcessJob): Promise<boolean | undefined> {
   const table = await readProcessTable();
   if (!table) return undefined;
-  const markerPids = await listBackgroundBashMarkerPids(job.marker);
+  const markerPids = await listJobMarkerPids(job.marker);
   if (!markerPids) return undefined;
-  return collectBackgroundBashPids(job, table, markerPids).size > 0;
+  return collectJobPids(job, table, markerPids).size > 0;
 }
 
 function signalProcess(pid: number, signal: NodeJS.Signals): boolean {
@@ -835,30 +841,27 @@ function signalProcess(pid: number, signal: NodeJS.Signals): boolean {
   }
 }
 
-async function trackBackgroundBashDescendants(
-  job: BackgroundBashJob,
-  isActive: () => boolean,
-): Promise<void> {
+async function trackJobDescendants(job: TrackedProcessJob, isActive: () => boolean): Promise<void> {
   while (isActive()) {
     await delay(BASH_DESCENDANT_POLL_MS, undefined, { ref: false });
     if (!isActive()) return;
     const table = await readProcessTable();
-    if (table) collectBackgroundBashPids(job, table, new Set());
+    if (table) collectJobPids(job, table, new Set());
   }
 }
 
-async function stopBackgroundBashJob(job: BackgroundBashJob): Promise<void> {
+async function stopJob(job: TrackedProcessJob): Promise<void> {
   const deadline = performance.now() + SHUTDOWN_GRACE_MS;
   while (true) {
     const table = await readProcessTable();
     if (!table) return;
-    const markerPids = await listBackgroundBashMarkerPids(job.marker);
+    const markerPids = await listJobMarkerPids(job.marker);
     if (!markerPids) return;
-    const pids = collectBackgroundBashPids(job, table, markerPids);
+    const pids = collectJobPids(job, table, markerPids);
     if (pids.size === 0) return;
     const signal = performance.now() >= deadline ? 'SIGKILL' : 'SIGTERM';
     for (const pid of pids) signalProcess(pid, signal);
-    await delay(BASH_JOB_POLL_MS);
+    await delay(JOB_POLL_MS);
   }
 }
 
@@ -1253,7 +1256,7 @@ export default function (pi: ExtensionAPI) {
 
   const forgetStoppedBashJob = async (jobId: number, job: BackgroundBashJob) => {
     while (backgroundBashJobs.has(jobId)) {
-      if ((await hasLiveBackgroundBashDescendants(job)) === false) {
+      if ((await hasLiveJobDescendants(job)) === false) {
         backgroundBashJobs.delete(jobId);
         return;
       }
@@ -1278,7 +1281,7 @@ export default function (pi: ExtensionAPI) {
     backgroundBashJobs.clear();
     await Promise.allSettled([
       ...jobs.map((job) => job.done),
-      ...bashJobs.flatMap((job) => [stopBackgroundBashJob(job), job.exited]),
+      ...bashJobs.flatMap((job) => [stopJob(job), job.exited]),
     ]);
   });
 
@@ -1382,7 +1385,7 @@ export default function (pi: ExtensionAPI) {
         const marker = randomUUID();
         const child = spawn('bash', ['-c', params.command], {
           cwd: ctx.cwd,
-          env: { ...process.env, [BACKGROUND_BASH_JOB_ENV]: marker },
+          env: { ...process.env, [PROCESS_JOB_ENV]: marker },
           stdio: ['ignore', 'pipe', 'pipe'],
           detached: true,
         });
@@ -1424,7 +1427,7 @@ export default function (pi: ExtensionAPI) {
         });
         const job = { child, exited, marker, trackedPids: new Map<number, string>() };
         backgroundBashJobs.set(jobId, job);
-        void trackBackgroundBashDescendants(job, () => backgroundBashJobs.has(jobId));
+        void trackJobDescendants(job, () => backgroundBashJobs.has(jobId));
         child.once('spawn', () => {
           launched = true;
           resolveLaunched(true);
@@ -1443,7 +1446,7 @@ export default function (pi: ExtensionAPI) {
             code !== null ? `exited with code ${code}` : `was terminated by signal ${exitSignal}`
           }. Output: ${logPath}`;
           const finish = async () => {
-            const hasLiveDescendants = await hasLiveBackgroundBashDescendants(job);
+            const hasLiveDescendants = await hasLiveJobDescendants(job);
             if (hasLiveDescendants === false) {
               await Promise.race([
                 outputStreamsClosed,
@@ -1480,7 +1483,7 @@ export default function (pi: ExtensionAPI) {
         }
 
         if (waitsForExit) {
-          const stop = () => void stopBackgroundBashJob(job);
+          const stop = () => void stopJob(job);
           if (signal?.aborted) stop();
           else signal?.addEventListener('abort', stop, { once: true });
           const summary = await finished;

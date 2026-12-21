@@ -36,12 +36,14 @@ const argsFile = path.join(binDir, 'args.jsonl');
 const pidFile = path.join(binDir, 'pid');
 const envFile = path.join(binDir, 'env.jsonl');
 const cwdFile = path.join(binDir, 'cwd');
+const childPidFile = path.join(binDir, 'child-pid');
 const nestedDir = path.join(binDir, 'nested');
 fs.mkdirSync(nestedDir);
 fs.writeFileSync(
   path.join(binDir, 'pi'),
   `#!/usr/bin/env node
 const fs = require('node:fs');
+const { spawn } = require('node:child_process');
 const args = process.argv.slice(2);
 const stdinTask = fs.readFileSync(0, 'utf8');
 const task = stdinTask || args[args.length - 1] || '';
@@ -68,6 +70,13 @@ fs.appendFileSync(
     maxDepth: process.env.PI_SUBAGENT_MAX_DEPTH,
   }) + '\\n',
 );
+if (task.includes('spawn-child')) {
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+    stdio: 'ignore',
+    detached: task.includes('detached-child'),
+  });
+  fs.writeFileSync(${JSON.stringify(childPidFile)}, String(child.pid));
+}
 if (task.includes('hang')) {
   fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
   setInterval(() => {}, 1000);
@@ -333,6 +342,7 @@ function assertInherits(args: string[]) {
 beforeEach(() => {
   fs.rmSync(argsFile, { force: true });
   fs.rmSync(pidFile, { force: true });
+  fs.rmSync(childPidFile, { force: true });
   fs.rmSync(envFile, { force: true });
   fs.rmSync(cwdFile, { force: true });
 });
@@ -1332,6 +1342,30 @@ test('kills a subagent that ignores SIGTERM after abort', { timeout: 10000 }, as
   await assert.rejects(run, /aborted/);
 });
 
+test('user aborting a subagent stops the processes it started', async () => {
+  const controller = new AbortController();
+  const run = getTool().execute(
+    '1',
+    { task: 'spawn-child hang' },
+    controller.signal,
+    undefined,
+    ctx,
+  );
+  await waitFor(() => fs.existsSync(childPidFile));
+  const childPid = Number(fs.readFileSync(childPidFile, 'utf8'));
+  try {
+    controller.abort();
+    await assert.rejects(run, /aborted/);
+    assert.equal(isProcessRunning(childPid), false);
+  } finally {
+    try {
+      process.kill(childPid, 'SIGKILL');
+    } catch {
+      // The process may already have stopped.
+    }
+  }
+});
+
 test('user submitting an already cancelled parallel batch sees no running updates', async () => {
   const controller = new AbortController();
   controller.abort();
@@ -1818,6 +1852,29 @@ test('stops background subagents when the session shuts down', async () => {
   });
   await new Promise((r) => setTimeout(r, 50));
   assert.equal(sent.length, 0);
+});
+
+test('user shutting down the session stops processes started by a background subagent', async () => {
+  const { tool, handlers } = loadExtension();
+  await tool.execute(
+    '1',
+    { task: 'spawn-child hang', background: true },
+    undefined,
+    undefined,
+    ctx,
+  );
+  await waitFor(() => fs.existsSync(childPidFile));
+  const childPid = Number(fs.readFileSync(childPidFile, 'utf8'));
+  try {
+    for (const handler of handlers['session_shutdown'] ?? []) await handler();
+    assert.equal(isProcessRunning(childPid), false);
+  } finally {
+    try {
+      process.kill(childPid, 'SIGKILL');
+    } catch {
+      // The process may already have stopped.
+    }
+  }
 });
 
 function loadExtensionWithBash() {
