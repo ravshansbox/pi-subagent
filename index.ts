@@ -2126,10 +2126,11 @@ export default function (pi: ExtensionAPI) {
     backgroundBashJobs.clear();
     const trackedSubagentJobs = [...subagentJobs.values()];
     subagentJobs.clear();
+    const stoppedSubagentJobs = depth === 0 ? trackedSubagentJobs : [];
     await Promise.allSettled([
       ...jobs.map((job) => job.done),
       ...bashJobs.flatMap((job) => [stopJob(job), job.exited]),
-      ...trackedSubagentJobs.map((job) => stopJob(job)),
+      ...stoppedSubagentJobs.map((job) => stopJob(job)),
     ]);
     for (const job of [...bashJobs, ...trackedSubagentJobs]) removeJobShellRecord(job.shellRecord);
   });
