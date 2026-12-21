@@ -2343,6 +2343,7 @@ export default function (pi: ExtensionAPI) {
             code !== null ? `exited with code ${code}` : `was terminated by signal ${exitSignal}`
           }. Output: ${logPath}`;
           const finish = async () => {
+            if (exitSignal && backgroundBashJobs.has(jobId)) await stopJob(job);
             const hasLiveDescendants = await hasLiveJobDescendants(job);
             if (hasLiveDescendants === false) {
               await Promise.race([
