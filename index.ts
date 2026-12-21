@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { createInterface } from 'node:readline';
 import { type Readable, Writable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -890,16 +891,138 @@ interface DarwinProcessInfo extends ProcessEntry {
 }
 
 interface DarwinProcessApi {
-  listPids(buffer: Buffer): number;
-  listChildPids(parentPid: number, buffer: Buffer): number;
-  processInfo(pid: number): DarwinProcessInfo | undefined;
+  listProcesses(): Promise<DarwinProcessInfo[] | undefined>;
+  listChildPids(parentPid: number): Promise<number[] | undefined>;
+  processInfo(pid: number): Promise<DarwinProcessInfo | undefined>;
+  jxa?: boolean;
+}
+
+interface JxaProcessInfo {
+  pid: number;
+  ppid: number;
+  pgid: number;
+  state: string;
+  start: string;
+  uniqueId?: string;
+  parentUniqueId?: string;
 }
 
 const DARWIN_PID_BUFFER_SIZE = 16_384 * 4;
 let darwinProcessApiPromise: Promise<DarwinProcessApi | undefined> | undefined;
 
-async function loadDarwinProcessApi(): Promise<DarwinProcessApi | undefined> {
-  if (process.platform !== 'darwin') return undefined;
+const DARWIN_PROCESS_JXA_SCRIPT = `
+ObjC.import('Foundation');
+ObjC.bindFunction('proc_listallpids', ['int', ['void *', 'int']]);
+ObjC.bindFunction('proc_listchildpids', ['int', ['int', 'void *', 'int']]);
+ObjC.bindFunction('proc_pidinfo', ['int', ['int', 'int', 'unsigned long long', 'void *', 'int']]);
+var input = $.NSFileHandle.fileHandleWithStandardInput;
+var output = $.NSFileHandle.fileHandleWithStandardOutput;
+var infoBuf = $.NSMutableData.dataWithLength(256);
+var childBuf = $.NSMutableData.dataWithLength(16384);
+var pidBuf = $.NSMutableData.dataWithLength(65536);
+function readLE(ref, offset, count) {
+  var value = 0;
+  for (var index = count - 1; index >= 0; index--) value = value * 256 + ref[offset + index];
+  return value;
+}
+function hex64(ref, offset) {
+  var text = '';
+  for (var index = 7; index >= 0; index--) {
+    var hex = ref[offset + index].toString(16);
+    text += hex.length < 2 ? '0' + hex : hex;
+  }
+  return text;
+}
+function processInfo(pid) {
+  var size = $.proc_pidinfo(pid, 3, 0, infoBuf.mutableBytes, 256);
+  if (size < 136) return null;
+  var ref = infoBuf.bytes;
+  var status = readLE(ref, 4, 4);
+  var result = {
+    pid: readLE(ref, 12, 4),
+    ppid: readLE(ref, 16, 4),
+    pgid: readLE(ref, 100, 4),
+    state: status === 5 ? 'Z' : 'S',
+    start: readLE(ref, 120, 8) + ':' + readLE(ref, 128, 8),
+  };
+  var idSize = $.proc_pidinfo(pid, 17, 0, infoBuf.mutableBytes, 256);
+  if (idSize >= 32) {
+    result.uniqueId = hex64(ref, 16);
+    result.parentUniqueId = hex64(ref, 24);
+  }
+  return result;
+}
+function childPids(pid) {
+  var count = $.proc_listchildpids(pid, childBuf.mutableBytes, 16384);
+  var limit = Math.min(count, 4096);
+  if (limit < 0) limit = 0;
+  var ref = childBuf.bytes;
+  var pids = [];
+  for (var index = 0; index < limit; index++) {
+    var child = readLE(ref, index * 4, 4);
+    if (child > 0) pids.push(child);
+  }
+  return pids;
+}
+function processTable() {
+  var count = $.proc_listallpids(pidBuf.mutableBytes, 65536);
+  var limit = Math.min(count, 16384);
+  if (limit < 0) limit = 0;
+  var ref = pidBuf.bytes;
+  var entries = [];
+  for (var index = 0; index < limit; index++) {
+    var pid = readLE(ref, index * 4, 4);
+    if (pid <= 0) continue;
+    var info = processInfo(pid);
+    if (info) entries.push(info);
+  }
+  return entries;
+}
+function respond(id, ok, value) {
+  var payload = ok ? { id: id, ok: true, value: value } : { id: id, ok: false, error: value };
+  output.writeData($(JSON.stringify(payload) + '\\n').dataUsingEncoding($.NSUTF8StringEncoding));
+}
+var pending = '';
+while (true) {
+  var data = input.availableData;
+  if (Number(data.length) === 0) break;
+  pending += $.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding).js;
+  var lines = pending.split('\\n');
+  pending = lines.pop();
+  for (var lineIndex = 0; lineIndex < lines.length; lineIndex++) {
+    var line = lines[lineIndex];
+    if (!line) continue;
+    var request;
+    try {
+      request = JSON.parse(line);
+      var value;
+      if (request.op === 'ping') value = true;
+      else if (request.op === 'table') value = processTable();
+      else if (request.op === 'info') value = processInfo(request.pid);
+      else if (request.op === 'children') value = childPids(request.pid);
+      respond(request.id, true, value);
+    } catch (error) {
+      respond(request ? request.id : 0, false, String(error));
+    }
+  }
+}
+`;
+
+function toDarwinProcessInfo(info: JxaProcessInfo): DarwinProcessInfo {
+  return {
+    pid: info.pid,
+    ppid: info.ppid,
+    pgid: info.pgid,
+    state: info.state,
+    start: info.start,
+    ...(info.uniqueId !== undefined ? { uniqueId: BigInt(`0x${info.uniqueId}`) } : {}),
+    ...(info.parentUniqueId !== undefined
+      ? { parentUniqueId: BigInt(`0x${info.parentUniqueId}`) }
+      : {}),
+  };
+}
+
+async function loadFfiDarwinProcessApi(): Promise<DarwinProcessApi | undefined> {
   try {
     const originalEmitWarning = process.emitWarning;
     process.emitWarning = ((warning: string | Error, ...args: unknown[]) => {
@@ -918,32 +1041,153 @@ async function loadDarwinProcessApi(): Promise<DarwinProcessApi | undefined> {
       proc_pidinfo: { arguments: ['i32', 'i32', 'u64', 'pointer', 'i32'], return: 'i32' },
     });
     const infoBuffer = Buffer.alloc(256);
+    const readInfo = (pid: number): DarwinProcessInfo | undefined => {
+      const size = functions.proc_pidinfo(pid, 3, 0n, infoBuffer, infoBuffer.length);
+      if (size < 136) return undefined;
+      const status = infoBuffer.readUInt32LE(4);
+      const info: DarwinProcessInfo = {
+        pid: infoBuffer.readUInt32LE(12),
+        ppid: infoBuffer.readUInt32LE(16),
+        pgid: infoBuffer.readUInt32LE(100),
+        state: status === 5 ? 'Z' : 'S',
+        start: `${infoBuffer.readBigUInt64LE(120)}:${infoBuffer.readBigUInt64LE(128)}`,
+      };
+      const identifierSize = functions.proc_pidinfo(pid, 17, 0n, infoBuffer, infoBuffer.length);
+      if (identifierSize >= 32) {
+        info.uniqueId = infoBuffer.readBigUInt64LE(16);
+        info.parentUniqueId = infoBuffer.readBigUInt64LE(24);
+      }
+      return info;
+    };
     return {
-      listPids: (buffer) => functions.proc_listallpids(buffer, buffer.length),
-      listChildPids: (parentPid, buffer) =>
-        functions.proc_listchildpids(parentPid, buffer, buffer.length),
-      processInfo: (pid) => {
-        const size = functions.proc_pidinfo(pid, 3, 0n, infoBuffer, infoBuffer.length);
-        if (size < 136) return undefined;
-        const status = infoBuffer.readUInt32LE(4);
-        const info: DarwinProcessInfo = {
-          pid: infoBuffer.readUInt32LE(12),
-          ppid: infoBuffer.readUInt32LE(16),
-          pgid: infoBuffer.readUInt32LE(100),
-          state: status === 5 ? 'Z' : 'S',
-          start: `${infoBuffer.readBigUInt64LE(120)}:${infoBuffer.readBigUInt64LE(128)}`,
-        };
-        const identifierSize = functions.proc_pidinfo(pid, 17, 0n, infoBuffer, infoBuffer.length);
-        if (identifierSize >= 32) {
-          info.uniqueId = infoBuffer.readBigUInt64LE(16);
-          info.parentUniqueId = infoBuffer.readBigUInt64LE(24);
+      listProcesses: async () => {
+        const buffer = Buffer.alloc(DARWIN_PID_BUFFER_SIZE);
+        const count = functions.proc_listallpids(buffer, buffer.length);
+        if (count < 0) return undefined;
+        const limit = Math.min(count, Math.floor(buffer.length / 4));
+        const infos: DarwinProcessInfo[] = [];
+        for (let index = 0; index < limit; index++) {
+          const info = readInfo(buffer.readInt32LE(index * 4));
+          if (info) infos.push(info);
+          if (index > 0 && index % 256 === 0) await delay(0);
         }
-        return info;
+        return infos;
       },
+      listChildPids: async (parentPid) => {
+        const buffer = Buffer.alloc(DARWIN_PID_BUFFER_SIZE);
+        const count = functions.proc_listchildpids(parentPid, buffer, buffer.length);
+        if (count < 0) return undefined;
+        const limit = Math.min(count, Math.floor(buffer.length / 4));
+        const pids: number[] = [];
+        for (let index = 0; index < limit; index++) {
+          const pid = buffer.readInt32LE(index * 4);
+          if (pid > 0) pids.push(pid);
+        }
+        return pids;
+      },
+      processInfo: async (pid) => readInfo(pid),
     };
   } catch {
     return undefined;
   }
+}
+
+async function loadJxaDarwinProcessApi(): Promise<DarwinProcessApi | undefined> {
+  let child: ChildProcess;
+  try {
+    child = spawn('/usr/bin/osascript', ['-l', 'JavaScript', '-e', DARWIN_PROCESS_JXA_SCRIPT], {
+      stdio: ['pipe', 'pipe', 'ignore'],
+    });
+  } catch {
+    return undefined;
+  }
+  const pending = new Map<
+    number,
+    { resolve: (value: unknown) => void; reject: (reason: Error) => void }
+  >();
+  let nextId = 1;
+  const fail = (error: Error) => {
+    for (const entry of pending.values()) entry.reject(error);
+    pending.clear();
+  };
+  child.once('error', fail);
+  child.once('exit', () => fail(new Error('Darwin process helper exited')));
+  child.stdin?.on('error', () => {});
+  const rl = createInterface({ input: child.stdout! });
+  rl.on('line', (line) => {
+    let message: { id?: number; ok?: boolean; value?: unknown; error?: string };
+    try {
+      message = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (typeof message.id !== 'number') return;
+    const entry = pending.get(message.id);
+    if (!entry) return;
+    pending.delete(message.id);
+    if (message.ok) entry.resolve(message.value);
+    else entry.reject(new Error(message.error ?? 'Darwin process helper failed'));
+  });
+  const request = (op: string, pid?: number): Promise<unknown> =>
+    new Promise((resolve, reject) => {
+      if (child.exitCode !== null || !child.stdin || child.stdin.destroyed) {
+        reject(new Error('Darwin process helper is not running'));
+        return;
+      }
+      const id = nextId++;
+      pending.set(id, { resolve, reject });
+      child.stdin.write(`${JSON.stringify({ id, op, pid })}
+`);
+    });
+  try {
+    await request('ping');
+  } catch {
+    child.kill();
+    return undefined;
+  }
+  const unrefStream = (stream: object | null) => {
+    if (stream && 'unref' in stream && typeof stream.unref === 'function') stream.unref();
+  };
+  child.unref();
+  unrefStream(child.stdin);
+  unrefStream(child.stdout);
+  process.once('exit', () => {
+    if (child.exitCode === null) child.kill();
+  });
+  return {
+    listProcesses: async () => {
+      const value = await request('table');
+      if (!Array.isArray(value)) return undefined;
+      return value.map((entry) => toDarwinProcessInfo(entry as JxaProcessInfo));
+    },
+    listChildPids: async (parentPid) => {
+      const value = await request('children', parentPid);
+      if (!Array.isArray(value)) return undefined;
+      return value.filter((pid): pid is number => typeof pid === 'number' && pid > 0);
+    },
+    processInfo: async (pid) => {
+      const value = (await request('info', pid)) as JxaProcessInfo | null | undefined;
+      return value && typeof value === 'object' ? toDarwinProcessInfo(value) : undefined;
+    },
+    jxa: true,
+  };
+}
+
+async function hasPsProcessTable(): Promise<boolean> {
+  try {
+    await execFileAsync('ps', ['-p', String(process.pid), '-o', 'pid=']);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function loadDarwinProcessApi(): Promise<DarwinProcessApi | undefined> {
+  if (process.platform !== 'darwin') return undefined;
+  const ffi = await loadFfiDarwinProcessApi();
+  if (ffi) return ffi;
+  if (!(await hasPsProcessTable())) return undefined;
+  return loadJxaDarwinProcessApi();
 }
 
 function getDarwinProcessApi(): Promise<DarwinProcessApi | undefined> {
@@ -956,13 +1200,10 @@ async function readDarwinProcessTable(
   api: DarwinProcessApi,
 ): Promise<Map<number, ProcessEntry> | undefined> {
   try {
-    const buffer = Buffer.alloc(DARWIN_PID_BUFFER_SIZE);
-    const count = api.listPids(buffer);
-    if (count < 0) return undefined;
+    const infos = await api.listProcesses();
+    if (!infos) return undefined;
     const table = new Map<number, ProcessEntry>();
-    for (let index = 0; index < count; index++) {
-      const info = api.processInfo(buffer.readInt32LE(index * 4));
-      if (!info) continue;
+    for (const info of infos) {
       table.set(info.pid, {
         ppid: info.ppid,
         pgid: info.pgid,
@@ -971,7 +1212,6 @@ async function readDarwinProcessTable(
         ...(info.uniqueId !== undefined ? { uniqueId: info.uniqueId } : {}),
         ...(info.parentUniqueId !== undefined ? { parentUniqueId: info.parentUniqueId } : {}),
       });
-      if (index > 0 && index % 256 === 0) await delay(0);
     }
     return table;
   } catch {
@@ -1010,46 +1250,106 @@ async function readLinuxProcessTable(): Promise<Map<number, ProcessEntry> | unde
   }
 }
 
-async function readProcessTable(): Promise<Map<number, ProcessEntry> | undefined> {
+interface PsProcessRow {
+  entry: ProcessEntry;
+  startSeconds?: number;
+}
+
+async function readPsProcessTable(): Promise<Map<number, PsProcessRow> | undefined> {
+  try {
+    const { stdout } = await execFileAsync(
+      'ps',
+      ['-A', '-o', 'pid=', '-o', 'ppid=', '-o', 'pgid=', '-o', 'stat=', '-o', 'lstart='],
+      { env: { ...process.env, LC_ALL: 'C' } },
+    );
+    const rows = new Map<number, PsProcessRow>();
+    for (const line of stdout.split('\n')) {
+      const match = line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.+)$/);
+      if (!match) continue;
+      const [, pid, ppid, pgid, state, start] = match;
+      const parsed = Date.parse(start!);
+      const startSeconds = Number.isFinite(parsed) ? Math.floor(parsed / 1000) : undefined;
+      rows.set(Number(pid), {
+        entry: {
+          ppid: Number(ppid),
+          pgid: Number(pgid),
+          state: state!,
+          start: start!,
+        },
+        ...(startSeconds !== undefined ? { startSeconds } : {}),
+      });
+    }
+    return rows;
+  } catch {
+    return undefined;
+  }
+}
+
+async function readJxaJobProcessTable(
+  api: DarwinProcessApi,
+  job: TrackedProcessJob,
+): Promise<Map<number, ProcessEntry> | undefined> {
+  let minStart: number | undefined;
+  for (const start of job.trackedPids.values()) {
+    const colon = start.indexOf(':');
+    const seconds = Number(colon === -1 ? start : start.slice(0, colon));
+    if (Number.isFinite(seconds) && (minStart === undefined || seconds < minStart)) {
+      minStart = seconds;
+    }
+  }
+  const rows = await readPsProcessTable();
+  if (!rows) return readDarwinProcessTable(api);
+  const shellPids = readJobShellPids(job.shellRecord);
+  const table = new Map<number, ProcessEntry>();
+  for (const [pid, row] of rows) {
+    const candidate =
+      minStart === undefined ||
+      row.startSeconds === undefined ||
+      row.startSeconds >= minStart ||
+      job.trackedPids.has(pid) ||
+      shellPids.has(pid) ||
+      (job.child.pid !== undefined && row.entry.pgid === job.child.pid);
+    if (!candidate) continue;
+    const info = await api.processInfo(pid);
+    if (!info) continue;
+    table.set(pid, {
+      ppid: info.ppid,
+      pgid: info.pgid,
+      state: info.state,
+      start: info.start,
+      ...(info.uniqueId !== undefined ? { uniqueId: info.uniqueId } : {}),
+      ...(info.parentUniqueId !== undefined ? { parentUniqueId: info.parentUniqueId } : {}),
+    });
+  }
+  return table;
+}
+
+async function readProcessTable(
+  job?: TrackedProcessJob,
+): Promise<Map<number, ProcessEntry> | undefined> {
   if (process.platform === 'linux') {
     const table = await readLinuxProcessTable();
     if (table) return table;
   }
   const darwinApi = await getDarwinProcessApi();
   if (darwinApi) {
-    const table = await readDarwinProcessTable(darwinApi);
+    let table: Map<number, ProcessEntry> | undefined;
+    if (job && darwinApi.jxa) {
+      try {
+        table = await readJxaJobProcessTable(darwinApi, job);
+      } catch {
+        table = await readDarwinProcessTable(darwinApi);
+      }
+    } else {
+      table = await readDarwinProcessTable(darwinApi);
+    }
     if (table) return table;
   }
-  try {
-    const { stdout } = await execFileAsync('ps', [
-      '-A',
-      '-o',
-      'pid=',
-      '-o',
-      'ppid=',
-      '-o',
-      'pgid=',
-      '-o',
-      'stat=',
-      '-o',
-      'lstart=',
-    ]);
-    const table = new Map<number, ProcessEntry>();
-    for (const line of stdout.split('\n')) {
-      const match = line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.+)$/);
-      if (!match) continue;
-      const [, pid, ppid, pgid, state, start] = match;
-      table.set(Number(pid), {
-        ppid: Number(ppid),
-        pgid: Number(pgid),
-        state: state!,
-        start: start!,
-      });
-    }
-    return table;
-  } catch {
-    return undefined;
-  }
+  const rows = await readPsProcessTable();
+  if (!rows) return undefined;
+  const table = new Map<number, ProcessEntry>();
+  for (const [pid, row] of rows) table.set(pid, row.entry);
+  return table;
 }
 
 async function listJobMarkerPids(marker: string): Promise<Set<number> | undefined> {
@@ -1148,7 +1448,7 @@ function collectJobPids(
 }
 
 async function hasLiveJobDescendants(job: TrackedProcessJob): Promise<boolean | undefined> {
-  const table = await readProcessTable();
+  const table = await readProcessTable(job);
   if (!table) return undefined;
   const markerPids = await listJobMarkerPids(job.marker);
   if (!markerPids) return undefined;
@@ -1168,8 +1468,6 @@ async function trackJobDescendantsFast(
   isActive: () => boolean,
   api: DarwinProcessApi,
 ): Promise<void> {
-  const childBuffer = Buffer.alloc(DARWIN_PID_BUFFER_SIZE);
-  const maxPids = Math.floor(childBuffer.length / 4);
   let burstUntil = performance.now() + 250;
   while (isActive()) {
     const shellPids = readJobShellPids(job.shellRecord);
@@ -1184,7 +1482,8 @@ async function trackJobDescendantsFast(
       const parentPid = queue.pop();
       if (parentPid === undefined || inspected.has(parentPid)) continue;
       inspected.add(parentPid);
-      const parentInfo = api.processInfo(parentPid);
+      const parentInfo = await api.processInfo(parentPid);
+      if (!isActive()) return;
       if (!parentInfo) continue;
       const trackedStart = job.trackedPids.get(parentPid);
       if (trackedStart !== undefined && trackedStart !== parentInfo.start) {
@@ -1206,10 +1505,10 @@ async function trackJobDescendantsFast(
         job.trackedPids.set(parentPid, parentInfo.start);
         discoveredJobPid = true;
       }
-      const count = api.listChildPids(parentPid, childBuffer);
-      const limit = Math.min(count, maxPids);
-      for (let index = 0; index < limit; index++) {
-        const childPid = childBuffer.readInt32LE(index * 4);
+      const children = await api.listChildPids(parentPid);
+      if (!isActive()) return;
+      if (!children) continue;
+      for (const childPid of children) {
         if (childPid <= 0 || inspected.has(childPid)) continue;
         descendantPids.add(childPid);
         queue.push(childPid);
@@ -1223,21 +1522,18 @@ async function trackJobDescendantsFast(
 async function trackJobDescendants(job: TrackedProcessJob, isActive: () => boolean): Promise<void> {
   const darwinApi = await getDarwinProcessApi();
   if (darwinApi) {
-    const slow = (async () => {
-      while (isActive()) {
-        await delay(BASH_DESCENDANT_POLL_MS, undefined, { ref: false });
-        if (!isActive()) return;
-        const table = await readProcessTable();
-        if (table) collectJobPids(job, table, new Set());
-      }
-    })();
-    await Promise.all([trackJobDescendantsFast(job, isActive, darwinApi), slow]);
-    return;
+    let failed = false;
+    try {
+      await trackJobDescendantsFast(job, isActive, darwinApi);
+    } catch {
+      failed = true;
+    }
+    if (!failed) return;
   }
   while (isActive()) {
     await delay(BASH_DESCENDANT_POLL_MS, undefined, { ref: false });
     if (!isActive()) return;
-    const table = await readProcessTable();
+    const table = await readProcessTable(job);
     if (table) collectJobPids(job, table, new Set());
   }
 }
@@ -1245,7 +1541,7 @@ async function trackJobDescendants(job: TrackedProcessJob, isActive: () => boole
 async function stopJob(job: TrackedProcessJob): Promise<void> {
   const deadline = performance.now() + SHUTDOWN_GRACE_MS;
   while (true) {
-    const table = await readProcessTable();
+    const table = await readProcessTable(job);
     const markerPids = table ? await listJobMarkerPids(job.marker) : undefined;
     const pids =
       table && markerPids
