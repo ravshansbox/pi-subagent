@@ -15,10 +15,12 @@ import {
   type ExtensionContext,
   formatReadLineRange,
   getMarkdownTheme,
+  getShellConfig,
   isToolCallEventType,
   type ModelRuntime,
   parseArgs,
   resolveCliModel,
+  SHELL_COMMAND_ENV_VAR,
   type ThemeColor,
 } from '@earendil-works/pi-coding-agent';
 import {
@@ -2131,6 +2133,22 @@ export default function (pi: ExtensionAPI) {
         ctx,
       ) {
         const waitsForExit = ctx.mode !== 'tui' && ctx.mode !== 'rpc';
+        const settings = pi.getSettings();
+        let shellConfig: ReturnType<typeof getShellConfig>;
+        try {
+          shellConfig = getShellConfig(settings.shellPath);
+        } catch (error) {
+          return {
+            content: [
+              {
+                type: 'text',
+                text: `Failed to start the background command: ${error instanceof Error ? error.message : String(error)}`,
+              },
+            ],
+            details: undefined,
+            isError: true,
+          };
+        }
         await getDarwinProcessApi();
         const jobId = nextJobId++;
         const logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-background-bash-'));
@@ -2170,17 +2188,22 @@ export default function (pi: ExtensionAPI) {
         const env = createJobEnvironment(marker, shellRecord);
         const recordCommand = recordShellPidCommand(env);
         const gateCommand = process.platform === 'darwin' ? waitForJobGateCommand(shellRecord) : '';
-        const command = [recordCommand, gateCommand].filter(Boolean).join('\n');
-        const child = spawn(
-          'bash',
-          ['-c', command ? `${command}\n${params.command}` : params.command],
-          {
-            cwd: ctx.cwd,
-            env,
-            stdio: ['ignore', 'pipe', 'pipe'],
-            detached: true,
-          },
-        );
+        const command = [settings.shellCommandPrefix, recordCommand, gateCommand, params.command]
+          .filter(Boolean)
+          .join('\n');
+        const transport = shellConfig.commandTransport ?? 'argv';
+        const spawnArgs = transport === 'argv' ? [...shellConfig.args, command] : shellConfig.args;
+        const spawnEnv = transport === 'env' ? { ...env, [SHELL_COMMAND_ENV_VAR]: command } : env;
+        const child = spawn(shellConfig.shell, spawnArgs, {
+          cwd: ctx.cwd,
+          env: spawnEnv,
+          stdio: [transport === 'stdin' ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+          detached: true,
+        });
+        if (transport === 'stdin') {
+          child.stdin?.on('error', () => {});
+          child.stdin?.end(command);
+        }
         let childExited = false;
         let openOutputStreams = 0;
         let resolveOutputStreams = () => {};
