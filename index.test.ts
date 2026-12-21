@@ -84,6 +84,7 @@ if (task.includes('hang')) {
 if (task.includes('big-stderr')) process.stderr.write('e'.repeat(200000));
 if (task.includes('blank-error')) process.stderr.write('startup failed\\nmissing config');
 if (task.includes('explicit-error')) process.stderr.write('unrelated warning');
+if (task.includes('length-stderr')) process.stderr.write('startup warning');
 if (task.includes('crash')) process.kill(process.pid, 'SIGKILL');
 const message = {
   role: 'assistant',
@@ -91,14 +92,14 @@ const message = {
     ? [{ type: 'text', text: 'part 1' }, { type: 'text', text: 'part 2' }]
     : task.includes('huge-output')
       ? [{ type: 'text', text: 'z'.repeat(1048575) }]
-      : [{ type: 'text', text: task.includes('big-emoji') ? 'a' + '😀'.repeat(20000) : 'done: ' + task }],
+      : [{ type: 'text', text: task.includes('big-emoji') ? 'a' + '😀'.repeat(20000) : task.includes('length-stderr') ? 'partial answer' : 'done: ' + task }],
   usage: task.includes('cached')
     ? { input: 50, output: 1, cacheRead: 30, cacheWrite: 20, totalTokens: 101, cost: { total: 0 } }
     : { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { total: 0 } },
   stopReason:
     task.includes('blank-error') || task.includes('explicit-error')
       ? 'error'
-      : task.includes('stop-length')
+      : task.includes('stop-length') || task.includes('length-stderr')
         ? 'length'
         : 'stop',
   ...(task.includes('blank-error')
@@ -854,6 +855,46 @@ test('delivers a background subagent cut off by the output token limit as failed
   await tool.execute('1', { task: 'stop-length', background: true }, undefined, undefined, ctx);
   await waitFor(() => sent.length === 1);
   assert.match(sent[0]!.message.content, /^Background subagent job 1 failed:\n\nAgent length: /);
+});
+
+test('user running a length-stopped single subagent with stderr sees its partial output', async () => {
+  const result = await getTool().execute('1', { task: 'length-stderr' }, undefined, undefined, ctx);
+  assert.equal(result.isError, true);
+  assert.equal(result.content[0]?.text, 'Agent length: partial answer');
+});
+
+test('user running a chain stopped by the output limit with stderr sees the partial output', async () => {
+  const result = await getTool().execute(
+    '1',
+    { chain: [{ task: 'length-stderr' }, { task: 'after {previous}' }] },
+    undefined,
+    undefined,
+    ctx,
+  );
+  assert.equal(result.isError, true);
+  assert.equal(result.content[0]?.text, 'Chain stopped at step 1: partial answer');
+});
+
+test('user running a parallel task stopped by the output limit with stderr sees its partial output', async () => {
+  const result = await getTool().execute(
+    '1',
+    { tasks: [{ task: 'length-stderr' }] },
+    undefined,
+    undefined,
+    ctx,
+  );
+  assert.equal(result.isError, true);
+  assert.match(result.content[0]?.text ?? '', /### \[task 1\] failed \(length\)\n\npartial answer/);
+});
+
+test('user receiving a background follow-up for a length-stopped subagent with stderr sees its partial output', async () => {
+  const { tool, sent } = loadExtension();
+  await tool.execute('1', { task: 'length-stderr', background: true }, undefined, undefined, ctx);
+  await waitFor(() => sent.length === 1);
+  assert.equal(
+    sent[0]!.message.content,
+    'Background subagent job 1 failed:\n\nAgent length: partial answer',
+  );
 });
 
 test('labels a failed parallel task without its normal stop reason', async () => {

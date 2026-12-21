@@ -258,11 +258,13 @@ function parallelProgress(results: SingleResult[]) {
 }
 
 function getResultOutput(result: SingleResult): string {
+  const output = getFinalOutput(result.messages);
   if (isFailedResult(result)) {
+    if (result.stopReason === 'length' && output) return output;
     if (result.errorMessage?.trim()) return result.errorMessage;
     if (result.stderr.trim()) return result.stderr;
   }
-  return getFinalOutput(result.messages) || '(no output)';
+  return output || '(no output)';
 }
 
 const TRUNCATION_NOTES = {
