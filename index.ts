@@ -52,6 +52,9 @@ const BASH_STREAM_CLOSE_GRACE_MS = 100;
 const EXITED_BASH_JOB_POLL_MS = 1000;
 const MAX_BACKGROUND_BASH_LOG_BYTES = 10 * 1024 * 1024;
 const PROCESS_JOB_ENV = 'PI_SUBAGENT_PROCESS_JOB';
+const PROCESS_JOB_FILES_ENV = 'PI_SUBAGENT_PROCESS_JOB_FILES';
+const PROCESS_JOB_HOOK_ENV = 'PI_SUBAGENT_PROCESS_HOOK';
+const PREVIOUS_BASH_ENV_ENV = 'PI_SUBAGENT_PREVIOUS_BASH_ENV';
 const BACKGROUND_BASH_TRUNCATION_NOTICE = '\n[output truncated: log limit of 10 MiB reached]\n';
 const execFileAsync = promisify(execFile);
 
@@ -520,105 +523,113 @@ async function runSingleAgent({
   if (signal?.aborted) throw new Error('Subagent was aborted');
   let wasAborted = false;
   const marker = randomUUID();
-
-  const exitCode = await new Promise<number>((resolve) => {
-    const invocation = getPiInvocation(args, Boolean(runtimeKey));
-    const proc = spawn(invocation.command, invocation.args, {
-      cwd: effectiveCwd,
-      env: {
-        ...process.env,
-        PI_SUBAGENT_DEPTH: String(settings.depth + 1),
-        PI_SUBAGENT_MAX_DEPTH: String(settings.maxDepth),
-        [PROCESS_JOB_ENV]: jobMarkerValue(marker),
-      },
-      shell: false,
-      detached: true,
-      stdio: runtimeKey ? ['pipe', 'pipe', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe'],
-    });
-    const job: TrackedProcessJob = { child: proc, marker, trackedPids: new Map() };
-    const keyPipe = proc.stdio[3];
-    if (keyPipe instanceof Writable) {
-      keyPipe.on('error', () => {});
-      keyPipe.end(runtimeKey);
-    }
-    if (updateOnSpawn) proc.once('spawn', emitUpdate);
-    proc.stdin.on('error', () => {});
-    proc.stdin.end(`Task: ${task}`);
-    let buffer = '';
-    let stopPromise: Promise<void> | undefined;
-    const stop = () => {
-      wasAborted = true;
-      stopPromise ??= stopJob(job);
-    };
-    if (signal?.aborted) stop();
-    else signal?.addEventListener('abort', stop, { once: true });
-    const stopWatchingAbort = () => {
-      signal?.removeEventListener('abort', stop);
-    };
-    proc.stdout.setEncoding('utf8');
-    proc.stderr.setEncoding('utf8');
-
-    const processLine = (line: string) => {
-      if (!line.trim()) return;
-      let event: { type?: string; message?: Message };
-      try {
-        event = JSON.parse(line);
-      } catch {
-        return;
+  const shellRecord = createJobShellRecord();
+  let exitCode = 1;
+  try {
+    exitCode = await new Promise<number>((resolve) => {
+      const invocation = getPiInvocation(args, Boolean(runtimeKey));
+      const proc = spawn(invocation.command, invocation.args, {
+        cwd: effectiveCwd,
+        env: {
+          ...createJobEnvironment(marker, shellRecord),
+          PI_SUBAGENT_DEPTH: String(settings.depth + 1),
+          PI_SUBAGENT_MAX_DEPTH: String(settings.maxDepth),
+        },
+        shell: false,
+        detached: true,
+        stdio: runtimeKey ? ['pipe', 'pipe', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe'],
+      });
+      const job: TrackedProcessJob = { child: proc, marker, trackedPids: new Map(), shellRecord };
+      let finished = false;
+      void trackJobDescendants(job, () => !finished);
+      const keyPipe = proc.stdio[3];
+      if (keyPipe instanceof Writable) {
+        keyPipe.on('error', () => {});
+        keyPipe.end(runtimeKey);
       }
+      if (updateOnSpawn) proc.once('spawn', emitUpdate);
+      proc.stdin.on('error', () => {});
+      proc.stdin.end(`Task: ${task}`);
+      let buffer = '';
+      let stopPromise: Promise<void> | undefined;
+      const stop = () => {
+        wasAborted = true;
+        stopPromise ??= stopJob(job);
+      };
+      if (signal?.aborted) stop();
+      else signal?.addEventListener('abort', stop, { once: true });
+      const stopWatchingAbort = () => {
+        signal?.removeEventListener('abort', stop);
+      };
+      proc.stdout.setEncoding('utf8');
+      proc.stderr.setEncoding('utf8');
 
-      if (event.type === 'message_end' && event.message) {
-        const msg = event.message as Message;
-        currentResult.messages.push(msg);
-
-        if (msg.role === 'assistant') {
-          currentResult.usage.turns++;
-          const usage = msg.usage;
-          if (usage) {
-            currentResult.usage.input += usage.input || 0;
-            currentResult.usage.output += usage.output || 0;
-            currentResult.usage.cacheRead += usage.cacheRead || 0;
-            currentResult.usage.cacheWrite += usage.cacheWrite || 0;
-            currentResult.usage.contextTokens = usage.totalTokens || 0;
-            const prompt = (usage.input || 0) + (usage.cacheRead || 0) + (usage.cacheWrite || 0);
-            currentResult.usage.cacheHitRate =
-              prompt > 0 ? ((usage.cacheRead || 0) / prompt) * 100 : undefined;
-          }
-          if (!currentResult.model && msg.model) currentResult.model = msg.model;
-          if (msg.stopReason) currentResult.stopReason = msg.stopReason;
-          if (msg.errorMessage) currentResult.errorMessage = msg.errorMessage;
+      const processLine = (line: string) => {
+        if (!line.trim()) return;
+        let event: { type?: string; message?: Message };
+        try {
+          event = JSON.parse(line);
+        } catch {
+          return;
         }
-        emitUpdate();
-      }
-    };
 
-    proc.stdout.on('data', (data) => {
-      buffer += data.toString();
-      const lines = buffer.split('\n');
-      buffer = lines.pop() || '';
-      for (const line of lines) processLine(line);
-    });
+        if (event.type === 'message_end' && event.message) {
+          const msg = event.message as Message;
+          currentResult.messages.push(msg);
 
-    proc.stderr.on('data', (data) => {
-      currentResult.stderr = (currentResult.stderr + data.toString()).slice(-STDERR_CAP);
-    });
+          if (msg.role === 'assistant') {
+            currentResult.usage.turns++;
+            const usage = msg.usage;
+            if (usage) {
+              currentResult.usage.input += usage.input || 0;
+              currentResult.usage.output += usage.output || 0;
+              currentResult.usage.cacheRead += usage.cacheRead || 0;
+              currentResult.usage.cacheWrite += usage.cacheWrite || 0;
+              currentResult.usage.contextTokens = usage.totalTokens || 0;
+              const prompt = (usage.input || 0) + (usage.cacheRead || 0) + (usage.cacheWrite || 0);
+              currentResult.usage.cacheHitRate =
+                prompt > 0 ? ((usage.cacheRead || 0) / prompt) * 100 : undefined;
+            }
+            if (!currentResult.model && msg.model) currentResult.model = msg.model;
+            if (msg.stopReason) currentResult.stopReason = msg.stopReason;
+            if (msg.errorMessage) currentResult.errorMessage = msg.errorMessage;
+          }
+          emitUpdate();
+        }
+      };
 
-    proc.on('close', (code) => {
-      stopWatchingAbort();
-      if (buffer.trim()) processLine(buffer);
-      const finish = () => resolve(code ?? 1);
-      if (stopPromise) void stopPromise.finally(finish);
-      else finish();
-    });
+      proc.stdout.on('data', (data) => {
+        buffer += data.toString();
+        const lines = buffer.split('\n');
+        buffer = lines.pop() || '';
+        for (const line of lines) processLine(line);
+      });
 
-    proc.on('error', (error) => {
-      stopWatchingAbort();
-      currentResult.errorMessage = error.message;
-      const finish = () => resolve(1);
-      if (stopPromise) void stopPromise.finally(finish);
-      else finish();
+      proc.stderr.on('data', (data) => {
+        currentResult.stderr = (currentResult.stderr + data.toString()).slice(-STDERR_CAP);
+      });
+
+      proc.on('close', (code) => {
+        finished = true;
+        stopWatchingAbort();
+        if (buffer.trim()) processLine(buffer);
+        const finish = () => resolve(code ?? 1);
+        if (stopPromise) void stopPromise.finally(finish);
+        else finish();
+      });
+
+      proc.on('error', (error) => {
+        finished = true;
+        stopWatchingAbort();
+        currentResult.errorMessage = error.message;
+        const finish = () => resolve(1);
+        if (stopPromise) void stopPromise.finally(finish);
+        else finish();
+      });
     });
-  });
+  } finally {
+    removeJobShellRecord(shellRecord);
+  }
 
   currentResult.exitCode = exitCode;
   if (wasAborted) throw new Error('Subagent was aborted');
@@ -701,10 +712,95 @@ const BackgroundBashParams = Type.Object({
   command: Type.String({ description: 'Bash command to run in the background' }),
 });
 
+interface JobShellRecord {
+  directory: string;
+  file: string;
+}
+
 interface TrackedProcessJob {
   child: ChildProcess;
   marker: string;
   trackedPids: Map<number, string>;
+  shellRecord: JobShellRecord;
+}
+
+let bashEnvHookPath: string | undefined;
+
+function ensureBashEnvHook(): string {
+  const inherited = process.env[PROCESS_JOB_HOOK_ENV];
+  if (inherited && fs.existsSync(inherited)) return inherited;
+  if (bashEnvHookPath) return bashEnvHookPath;
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-subagent-hook-'));
+  bashEnvHookPath = path.join(directory, 'bash-env.sh');
+  fs.writeFileSync(
+    bashEnvHookPath,
+    [
+      'if [ -n "${PI_SUBAGENT_PROCESS_JOB_FILES:-}" ]; then',
+      '  IFS=\',\' read -ra __pi_job_files <<< "$PI_SUBAGENT_PROCESS_JOB_FILES"',
+      '  for __pi_job_file in "${__pi_job_files[@]}"; do',
+      '    if [ -n "$__pi_job_file" ]; then',
+      '      printf \'%s\\n\' "$$" >> "$__pi_job_file" 2>/dev/null || true',
+      '    fi',
+      '  done',
+      '  unset __pi_job_files __pi_job_file',
+      'fi',
+      'if [ -n "${PI_SUBAGENT_PREVIOUS_BASH_ENV:-}" ] && [ -r "$PI_SUBAGENT_PREVIOUS_BASH_ENV" ]; then',
+      '  . "$PI_SUBAGENT_PREVIOUS_BASH_ENV"',
+      'fi',
+    ].join('\n'),
+  );
+  process.once('exit', () => {
+    try {
+      fs.rmSync(directory, { recursive: true, force: true });
+    } catch {
+      // The temporary directory may already be gone.
+    }
+  });
+  return bashEnvHookPath;
+}
+
+function createJobShellRecord(): JobShellRecord {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-subagent-shells-'));
+  return { directory, file: path.join(directory, 'pids') };
+}
+
+function removeJobShellRecord(record: JobShellRecord): void {
+  fs.rmSync(record.directory, { recursive: true, force: true });
+}
+
+function readJobShellPids(record: JobShellRecord): Set<number> {
+  let text: string;
+  try {
+    text = fs.readFileSync(record.file, 'utf8');
+  } catch {
+    return new Set();
+  }
+  const pids = new Set<number>();
+  for (const line of text.split('\n')) {
+    const value = Number(line.trim());
+    if (Number.isInteger(value) && value > 0) pids.add(value);
+  }
+  return pids;
+}
+
+function createJobEnvironment(marker: string, shellRecord: JobShellRecord): NodeJS.ProcessEnv {
+  const hookPath = ensureBashEnvHook();
+  const inheritedFiles = process.env[PROCESS_JOB_FILES_ENV];
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    [PROCESS_JOB_ENV]: jobMarkerValue(marker),
+    [PROCESS_JOB_FILES_ENV]: inheritedFiles
+      ? `${inheritedFiles},${shellRecord.file}`
+      : shellRecord.file,
+    BASH_ENV: hookPath,
+    [PROCESS_JOB_HOOK_ENV]: hookPath,
+  };
+  const inheritedHook = process.env[PROCESS_JOB_HOOK_ENV];
+  const previousBashEnv = process.env['BASH_ENV'];
+  if (previousBashEnv && previousBashEnv !== hookPath && previousBashEnv !== inheritedHook) {
+    env[PREVIOUS_BASH_ENV_ENV] = previousBashEnv;
+  }
+  return env;
 }
 
 interface BackgroundBashJob extends TrackedProcessJob {
@@ -812,10 +908,12 @@ function collectJobPids(
 ): Set<number> {
   const pids = new Set<number>();
   const bashPid = job.child.pid;
+  const shellPids = readJobShellPids(job.shellRecord);
   for (const [pid, entry] of table) {
     if (entry.state.startsWith('Z')) continue;
     if (job.trackedPids.get(pid) === entry.start) pids.add(pid);
     if (bashPid !== undefined && entry.pgid === bashPid) pids.add(pid);
+    if (shellPids.has(pid) || shellPids.has(entry.pgid)) pids.add(pid);
     if (markerPids.has(pid)) pids.add(pid);
   }
   let changed = true;
@@ -1271,6 +1369,7 @@ export default function (pi: ExtensionAPI) {
     while (backgroundBashJobs.has(jobId)) {
       if ((await hasLiveJobDescendants(job)) === false) {
         backgroundBashJobs.delete(jobId);
+        removeJobShellRecord(job.shellRecord);
         return;
       }
       await delay(EXITED_BASH_JOB_POLL_MS, undefined, { ref: false });
@@ -1296,6 +1395,7 @@ export default function (pi: ExtensionAPI) {
       ...jobs.map((job) => job.done),
       ...bashJobs.flatMap((job) => [stopJob(job), job.exited]),
     ]);
+    for (const job of bashJobs) removeJobShellRecord(job.shellRecord);
   });
 
   pi.registerTool({
@@ -1396,9 +1496,10 @@ export default function (pi: ExtensionAPI) {
           }
         };
         const marker = randomUUID();
+        const shellRecord = createJobShellRecord();
         const child = spawn('bash', ['-c', params.command], {
           cwd: ctx.cwd,
-          env: { ...process.env, [PROCESS_JOB_ENV]: jobMarkerValue(marker) },
+          env: createJobEnvironment(marker, shellRecord),
           stdio: ['ignore', 'pipe', 'pipe'],
           detached: true,
         });
@@ -1438,7 +1539,13 @@ export default function (pi: ExtensionAPI) {
         const finished = new Promise<string>((resolve) => {
           resolveFinished = resolve;
         });
-        const job = { child, exited, marker, trackedPids: new Map<number, string>() };
+        const job = {
+          child,
+          exited,
+          marker,
+          trackedPids: new Map<number, string>(),
+          shellRecord,
+        };
         backgroundBashJobs.set(jobId, job);
         void trackJobDescendants(job, () => backgroundBashJobs.has(jobId));
         child.once('spawn', () => {
@@ -1481,6 +1588,7 @@ export default function (pi: ExtensionAPI) {
 
         if (!(await launch)) {
           backgroundBashJobs.delete(jobId);
+          removeJobShellRecord(shellRecord);
           closeLog();
           fs.rmSync(logDir, { recursive: true, force: true });
           return {
