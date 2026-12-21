@@ -73,6 +73,8 @@ if (task.includes('hang')) {
   setInterval(() => {}, 1000);
 }
 if (task.includes('big-stderr')) process.stderr.write('e'.repeat(200000));
+if (task.includes('blank-error')) process.stderr.write('startup failed\\nmissing config');
+if (task.includes('explicit-error')) process.stderr.write('unrelated warning');
 if (task.includes('crash')) process.kill(process.pid, 'SIGKILL');
 const message = {
   role: 'assistant',
@@ -84,7 +86,17 @@ const message = {
   usage: task.includes('cached')
     ? { input: 50, output: 1, cacheRead: 30, cacheWrite: 20, totalTokens: 101, cost: { total: 0 } }
     : { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { total: 0 } },
-  stopReason: task.includes('stop-length') ? 'length' : 'stop',
+  stopReason:
+    task.includes('blank-error') || task.includes('explicit-error')
+      ? 'error'
+      : task.includes('stop-length')
+        ? 'length'
+        : 'stop',
+  ...(task.includes('blank-error')
+    ? { errorMessage: ' \\n' }
+    : task.includes('explicit-error')
+      ? { errorMessage: 'explicit failure' }
+      : {}),
 };
 const line = Buffer.from(JSON.stringify({ type: 'message_end', message }) + '\\n');
 if (task.includes('split-utf8')) {
@@ -104,7 +116,8 @@ if (gate) {
     if (fs.existsSync(${JSON.stringify(binDir)} + '/release-' + gate)) clearInterval(interval);
   }, 20);
 }
-if (task.includes('exit-fail')) process.exitCode = 1;
+if (task.includes('exit-fail') || task.includes('blank-error') || task.includes('explicit-error'))
+  process.exitCode = 1;
 `,
   { mode: 0o755 },
 );
@@ -653,6 +666,61 @@ test('labels a failed single subagent without its normal stop reason', async () 
   const result = await getTool().execute('1', { task: 'exit-fail' }, undefined, undefined, ctx);
   assert.equal(result.isError, true);
   assert.match(result.content[0]?.text ?? '', /^Agent failed: /);
+});
+
+test('user running a failed single subagent with a blank error message sees its stderr', async () => {
+  const result = await getTool().execute('1', { task: 'blank-error' }, undefined, undefined, ctx);
+  assert.equal(result.isError, true);
+  assert.equal(result.content[0]?.text, 'Agent error: startup failed\nmissing config');
+});
+
+test('user running a failed chain step with a blank error message sees its stderr', async () => {
+  const result = await getTool().execute(
+    '1',
+    { chain: [{ task: 'one' }, { task: 'blank-error' }] },
+    undefined,
+    undefined,
+    ctx,
+  );
+  assert.equal(result.isError, true);
+  assert.equal(result.content[0]?.text, 'Chain stopped at step 2: startup failed\nmissing config');
+});
+
+test('user running a failed parallel task with a blank error message sees its stderr', async () => {
+  const result = await getTool().execute(
+    '1',
+    { tasks: [{ task: 'blank-error' }] },
+    undefined,
+    undefined,
+    ctx,
+  );
+  assert.equal(result.isError, true);
+  assert.match(
+    result.content[0]?.text ?? '',
+    /### \[task 1\] failed \(error\)\n\nstartup failed\nmissing config/,
+  );
+});
+
+test('user receiving a failed background follow-up from a subagent with a blank error message sees its stderr', async () => {
+  const { tool, sent } = loadExtension();
+  await tool.execute('1', { task: 'blank-error', background: true }, undefined, undefined, ctx);
+  await waitFor(() => sent.length === 1);
+  assert.equal(
+    sent[0]!.message.content,
+    'Background subagent job 1 failed:\n\nAgent error: startup failed\nmissing config',
+  );
+});
+
+test('user running a failed single subagent with an explicit error message sees it instead of stderr', async () => {
+  const result = await getTool().execute(
+    '1',
+    { task: 'explicit-error' },
+    undefined,
+    undefined,
+    ctx,
+  );
+  assert.equal(result.isError, true);
+  assert.equal(result.content[0]?.text, 'Agent error: explicit failure');
 });
 
 test('reports invalid parameters as an error', async () => {

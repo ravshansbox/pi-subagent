@@ -227,7 +227,8 @@ function parallelProgress(results: SingleResult[]) {
 
 function getResultOutput(result: SingleResult): string {
   if (isFailedResult(result)) {
-    return result.errorMessage || result.stderr || getFinalOutput(result.messages) || '(no output)';
+    if (result.errorMessage?.trim()) return result.errorMessage;
+    if (result.stderr.trim()) return result.stderr;
   }
   return getFinalOutput(result.messages) || '(no output)';
 }
