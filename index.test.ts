@@ -2080,3 +2080,22 @@ test('does not offer the background_bash tool inside a subagent', () => {
   assert.equal(registersBashTool(), true);
   assert.equal(withEnv({ PI_SUBAGENT_DEPTH: '1' }, registersBashTool), false);
 });
+
+test('search_models finds models by a keyword after a slash in the model id', async () => {
+  const modelRegistry = {
+    getAvailable: () => [
+      { provider: 'openrouter', id: 'anthropic/claude-opus-5-5', reasoning: false },
+    ],
+  };
+  const result = await getNamedTool('search_models').execute(
+    '1',
+    { keywords: 'claude' },
+    undefined,
+    undefined,
+    { ...ctx, modelRegistry },
+  );
+  assert.equal(
+    result.content[0]?.text,
+    ['openrouter', '  anthropic/claude-opus-5-5: off'].join('\n'),
+  );
+});

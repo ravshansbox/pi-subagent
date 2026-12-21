@@ -1040,7 +1040,7 @@ function listModels(params: Static<typeof ListModelsParams>, ctx: ExtensionConte
 function tokenise(text: string): string[] {
   return text
     .toLowerCase()
-    .split(/[\s._-]+/)
+    .split(/[\s._/-]+/)
     .filter((token) => token.length > 0);
 }
 
