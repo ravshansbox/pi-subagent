@@ -1670,6 +1670,10 @@ export default function (pi: ExtensionAPI) {
   for (const source of parentOptions.skills ?? []) {
     extensionArgs.push('--skill', resolveParentResource(source));
   }
+  for (const [name, value] of parentOptions.unknownFlags) {
+    extensionArgs.push(`--${name}`);
+    if (typeof value === 'string') extensionArgs.push(value);
+  }
   const depth = Number(process.env['PI_SUBAGENT_DEPTH']) || 0;
   const inheritedMaxDepthText = process.env['PI_SUBAGENT_MAX_DEPTH'];
   const inheritedMaxDepth =
