@@ -867,6 +867,34 @@ test('user running a length-stopped single subagent with stderr sees its partial
   assert.equal(result.content[0]?.text, 'Agent length: partial answer');
 });
 
+for (const [mode, params, heading] of [
+  ['single', { task: 'length-stderr' }, 'failed subagent'],
+  ['parallel', { tasks: [{ task: 'length-stderr' }] }, '─── task 1 failed'],
+  ['chain', { chain: [{ task: 'length-stderr' }] }, '─── Step 1 failed'],
+] as const) {
+  test(`user expanding a length-stopped ${mode} subagent with stderr sees its partial output without the stderr error`, async () => {
+    const tool = getTool();
+    const result = await tool.execute('1', params, undefined, undefined, ctx);
+    const expanded = tool
+      .renderResult(result, { expanded: true }, plainTheme)
+      .render(200)
+      .map((line) => line.trimEnd());
+    assert.ok(
+      expanded.some((line) => line.startsWith(heading)),
+      expanded.join('\n'),
+    );
+    assert.equal(
+      expanded.some((line) => line.includes('startup warning')),
+      false,
+      expanded.join('\n'),
+    );
+    assert.ok(
+      expanded.some((line) => line.includes('partial answer')),
+      expanded.join('\n'),
+    );
+  });
+}
+
 test('user running a chain stopped by the output limit with stderr sees the partial output', async () => {
   const result = await getTool().execute(
     '1',

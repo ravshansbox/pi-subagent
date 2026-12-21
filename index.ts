@@ -263,10 +263,19 @@ function parallelProgress(results: SingleResult[]) {
   return { pending, text };
 }
 
+function hasLengthPartialOutput(result: SingleResult): boolean {
+  return result.stopReason === 'length' && getFinalOutput(result.messages) !== '';
+}
+
+function getFailureDiagnostic(result: SingleResult): string {
+  if (hasLengthPartialOutput(result)) return '';
+  return result.errorMessage?.trim() || result.stderr.trim();
+}
+
 function getResultOutput(result: SingleResult): string {
   const output = getFinalOutput(result.messages);
   if (isFailedResult(result)) {
-    if (result.stopReason === 'length' && output) return output;
+    if (hasLengthPartialOutput(result)) return output;
     if (result.errorMessage?.trim()) return result.errorMessage;
     if (result.stderr.trim()) return result.stderr;
   }
@@ -2168,14 +2177,12 @@ export default function (pi: ExtensionAPI) {
       const withUsage = (text: string, usageStr: string) =>
         usageStr ? text + theme.fg('dim', ` • ${usageStr}`) : text;
 
-      const failureDiagnostic = (r: SingleResult) => r.errorMessage?.trim() || r.stderr.trim();
-
       const collapsedLine = (r: SingleResult, label: string) => {
         const status = resultStatus(r);
         let text = `${status} ${label}`;
         if (status === 'failed') {
           if (r.stopReason) text += ` ${theme.fg('error', `[${r.stopReason}]`)}`;
-          const error = failureDiagnostic(r).split('\n')[0];
+          const error = getFailureDiagnostic(r).split('\n')[0];
           if (error) text += ` ${theme.fg('error', error)}`;
           return text;
         }
@@ -2242,7 +2249,7 @@ export default function (pi: ExtensionAPI) {
 
       const addFailureDiagnostic = (container: Container, r: SingleResult) => {
         if (resultStatus(r) !== 'failed') return;
-        const diagnostic = failureDiagnostic(r);
+        const diagnostic = getFailureDiagnostic(r);
         if (diagnostic)
           container.addChild(new Text(theme.fg('error', `Error: ${diagnostic}`), 0, 0));
       };
