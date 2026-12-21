@@ -248,6 +248,12 @@ function isFailedResult(result: SingleResult): boolean {
   );
 }
 
+class ParallelWorkerFailure extends Error {
+  constructor(result: SingleResult) {
+    super(getResultOutput(result));
+  }
+}
+
 function parallelProgress(results: SingleResult[]) {
   const running = results.filter((result) => result.exitCode === RUNNING_EXIT_CODE).length;
   const queued = results.filter((result) => result.exitCode === QUEUED_EXIT_CODE).length;
@@ -328,7 +334,7 @@ async function mapWithConcurrencyLimit<TIn, TOut>(
       } catch (error) {
         if (!failure) {
           failure = { error };
-          controller.abort();
+          controller.abort(error);
         }
         return;
       }
@@ -1400,36 +1406,62 @@ async function runParallel(
     }
   };
 
-  const results = await mapWithConcurrencyLimit(
-    tasks,
-    MAX_CONCURRENCY,
-    signal,
-    async (t, index, workerSignal) => {
-      const result = await runSingleAgent({
-        defaultCwd,
-        parent,
-        projectTrusted,
-        override: t,
-        modelRegistry,
-        label: `task ${index + 1}`,
-        task: t.task,
-        cwd: t.cwd,
-        signal: workerSignal,
-        onUpdate: (partial) => {
-          if (partial.details?.results[0]) {
-            allResults[index] = partial.details.results[0];
+  let results: SingleResult[];
+  try {
+    results = await mapWithConcurrencyLimit(
+      tasks,
+      MAX_CONCURRENCY,
+      signal,
+      async (t, index, workerSignal) => {
+        try {
+          const result = await runSingleAgent({
+            defaultCwd,
+            parent,
+            projectTrusted,
+            override: t,
+            modelRegistry,
+            label: `task ${index + 1}`,
+            task: t.task,
+            cwd: t.cwd,
+            signal: workerSignal,
+            onUpdate: (partial) => {
+              if (partial.details?.results[0]) {
+                allResults[index] = partial.details.results[0];
+                emitParallelUpdate();
+              }
+            },
+            updateOnSpawn: true,
+            makeDetails: makeDetails('parallel'),
+            trackJob,
+          });
+          allResults[index] = result;
+          emitParallelUpdate();
+          if (isFailedResult(result)) throw new ParallelWorkerFailure(result);
+          return result;
+        } catch (error) {
+          if (error instanceof ParallelWorkerFailure) throw error;
+          if (workerSignal.reason instanceof ParallelWorkerFailure) {
+            const aborted: SingleResult = {
+              ...allResults[index]!,
+              exitCode: 1,
+              stopReason: 'aborted',
+            };
+            allResults[index] = aborted;
             emitParallelUpdate();
+            return aborted;
           }
-        },
-        updateOnSpawn: true,
-        makeDetails: makeDetails('parallel'),
-        trackJob,
-      });
-      allResults[index] = result;
-      emitParallelUpdate();
-      return result;
-    },
-  );
+          throw error;
+        }
+      },
+    );
+  } catch (error) {
+    if (!(error instanceof ParallelWorkerFailure)) throw error;
+    results = allResults.map((result) =>
+      result.exitCode === QUEUED_EXIT_CODE
+        ? { ...result, exitCode: 1, stopReason: 'aborted' }
+        : result,
+    );
+  }
 
   const successCount = results.filter((r) => !isFailedResult(r)).length;
   const summaries = results.map((r) => {

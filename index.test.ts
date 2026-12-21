@@ -97,7 +97,7 @@ const message = {
     ? { input: 50, output: 1, cacheRead: 30, cacheWrite: 20, totalTokens: 101, cost: { total: 0 } }
     : { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { total: 0 } },
   stopReason:
-    task.includes('blank-error') || task.includes('explicit-error')
+    task.includes('blank-error') || task.includes('explicit-error') || task.includes('stop-error')
       ? 'error'
       : task.includes('stop-length') || task.includes('length-stderr')
         ? 'length'
@@ -106,7 +106,9 @@ const message = {
     ? { errorMessage: ' \\n' }
     : task.includes('explicit-error')
       ? { errorMessage: 'explicit failure' }
-      : {}),
+      : task.includes('stop-error')
+        ? { errorMessage: 'worker failed' }
+        : {}),
 };
 const line = Buffer.from(JSON.stringify({ type: 'message_end', message }) + '\\n');
 if (task.includes('split-utf8')) {
@@ -120,7 +122,7 @@ if (task.includes('split-utf8')) {
 if (task.includes('finishes-successfully')) {
   process.stdout.write(JSON.stringify({ type: 'noop', marker: 'shutdown-race-marker' }));
 }
-const gate = task.match(/^Task: gated-(\\d+)$/)?.[1];
+const gate = task.match(/^Task: gated-(\\d+)(?: exit-fail| stop-error)?$/)?.[1];
 if (gate) {
   const interval = setInterval(() => {
     if (fs.existsSync(${JSON.stringify(binDir)} + '/release-' + gate)) clearInterval(interval);
@@ -385,6 +387,8 @@ beforeEach(() => {
   fs.rmSync(childPidFile, { force: true });
   fs.rmSync(envFile, { force: true });
   fs.rmSync(cwdFile, { force: true });
+  for (const name of fs.readdirSync(binDir))
+    if (name.startsWith('release-')) fs.rmSync(path.join(binDir, name), { force: true });
 });
 
 test('passes the parent provider, model and thinking level to a single subagent', async () => {
@@ -1113,6 +1117,60 @@ test('user running a parallel batch with a failing worker sees siblings stop and
     killPid(readPid(pidFile));
   }
 });
+
+for (const [workerTask, expectedStatus, scenario] of [
+  ['gated-3 exit-fail', 'failed', 'exits non-zero'],
+  ['gated-3 stop-error', 'failed (error)', 'stops with an error'],
+] as const) {
+  test(`user running a parallel batch where a worker ${scenario} sees siblings stop and queued tasks never start`, async () => {
+    const tool = getTool();
+    const release = (taskNumber: number) =>
+      fs.writeFileSync(path.join(binDir, `release-${taskNumber}`), '');
+    const batch = tool.execute(
+      '1',
+      {
+        tasks: [
+          { task: 'hang' },
+          { task: 'gated-1' },
+          { task: workerTask },
+          { task: 'gated-2' },
+          { task: 'gated-4' },
+        ],
+      },
+      undefined,
+      undefined,
+      ctx,
+    );
+    const pid = await waitForPid(pidFile).then(async (startedPid) => {
+      await waitFor(() => fs.existsSync(argsFile) && childCalls().length === 4);
+      return startedPid;
+    });
+    try {
+      release(3);
+      await waitFor(() => !isProcessRunning(pid));
+      const result = await batch;
+      const text = result.content[0]?.text ?? '';
+      assert.ok(text.includes(`### [task 3] ${expectedStatus}\n`));
+      assert.ok(text.includes('### [task 5] failed (aborted)\n'));
+      const lines = tool
+        .renderResult(result, { expanded: false }, plainTheme)
+        .render(200)
+        .map((line) => line.trimEnd());
+      assert.ok(lines.some((line) => line === '  failed task 5 [aborted]'));
+      assert.throws(() => process.kill(pid, 0));
+      assert.deepEqual(
+        childCalls()
+          .map((call) => call.task)
+          .sort(),
+        ['Task: gated-1', 'Task: gated-2', `Task: ${workerTask}`, 'Task: hang'],
+      );
+    } finally {
+      for (const taskNumber of [1, 2, 3, 4]) release(taskNumber);
+      killPid(pid);
+      await batch;
+    }
+  });
+}
 
 test('shows a chain step that stopped with an error as failed', () => {
   const text = renderResult('chain', { exitCode: 0, stopReason: 'error', messages: [] });
