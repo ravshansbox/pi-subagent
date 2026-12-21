@@ -526,7 +526,7 @@ async function runSingleAgent({
         ...process.env,
         PI_SUBAGENT_DEPTH: String(settings.depth + 1),
         PI_SUBAGENT_MAX_DEPTH: String(settings.maxDepth),
-        [PROCESS_JOB_ENV]: marker,
+        [PROCESS_JOB_ENV]: jobMarkerValue(marker),
       },
       shell: false,
       detached: true,
@@ -749,7 +749,10 @@ async function readProcessTable(): Promise<Map<number, ProcessEntry> | undefined
 }
 
 async function listJobMarkerPids(marker: string): Promise<Set<number> | undefined> {
-  const assignment = `${PROCESS_JOB_ENV}=${marker}`;
+  const envPrefix = `${PROCESS_JOB_ENV}=`;
+  const hasMarker = (assignment: string) =>
+    assignment.startsWith(envPrefix) &&
+    assignment.slice(envPrefix.length).split(',').includes(marker);
   if (process.platform === 'linux') {
     try {
       const pids = new Set<number>();
@@ -759,7 +762,7 @@ async function listJobMarkerPids(marker: string): Promise<Set<number> | undefine
         let stat: string;
         try {
           environ = fs.readFileSync(`/proc/${entry}/environ`, 'utf8');
-          if (!environ.split('\0').includes(assignment)) continue;
+          if (!environ.split('\0').some(hasMarker)) continue;
           stat = fs.readFileSync(`/proc/${entry}/stat`, 'utf8');
         } catch {
           continue;
@@ -785,13 +788,18 @@ async function listJobMarkerPids(marker: string): Promise<Set<number> | undefine
       if (!match) continue;
       const [, pid, state, command] = match;
       if (state === undefined || state.startsWith('Z')) continue;
-      if (!command?.split(/\s+/).includes(assignment)) continue;
+      if (!command?.split(/\s+/).some(hasMarker)) continue;
       pids.add(Number(pid));
     }
     return pids;
   } catch {
     return undefined;
   }
+}
+
+function jobMarkerValue(marker: string): string {
+  const inherited = process.env[PROCESS_JOB_ENV];
+  return inherited ? `${inherited},${marker}` : marker;
 }
 
 function collectJobPids(
@@ -1385,7 +1393,7 @@ export default function (pi: ExtensionAPI) {
         const marker = randomUUID();
         const child = spawn('bash', ['-c', params.command], {
           cwd: ctx.cwd,
-          env: { ...process.env, [PROCESS_JOB_ENV]: marker },
+          env: { ...process.env, [PROCESS_JOB_ENV]: jobMarkerValue(marker) },
           stdio: ['ignore', 'pipe', 'pipe'],
           detached: true,
         });
