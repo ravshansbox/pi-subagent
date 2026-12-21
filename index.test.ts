@@ -178,6 +178,16 @@ function getTool(): Tool {
   return loadExtension().tool;
 }
 
+function getToolWithCliArgs(cliArgs: string[]): Tool {
+  const originalArgv = process.argv;
+  process.argv = [originalArgv[0] ?? '', originalArgv[1] ?? '', ...cliArgs];
+  try {
+    return getTool();
+  } finally {
+    process.argv = originalArgv;
+  }
+}
+
 function getNamedTool(name: string): Tool {
   const tool = loadExtension().tools.get(name);
   assert.ok(tool);
@@ -411,6 +421,22 @@ test('passes the parent provider, model and thinking level to chained subagents'
   const calls = childArgs();
   assert.equal(calls.length, 2);
   for (const args of calls) assertInherits(args);
+});
+
+test('parent disabling context files, skills, prompt templates and themes gives subagents the same restrictions', async () => {
+  const tool = getToolWithCliArgs([
+    '--no-context-files',
+    '--no-skills',
+    '--no-prompt-templates',
+    '--no-themes',
+  ]);
+  const result = await tool.execute('1', { task: 'find bugs' }, undefined, undefined, ctx);
+  assert.equal(result.isError, undefined);
+  const args = childArgs()[0]!;
+  assert.ok(args.includes('--no-context-files'));
+  assert.ok(args.includes('--no-skills'));
+  assert.ok(args.includes('--no-prompt-templates'));
+  assert.ok(args.includes('--no-themes'));
 });
 
 test('denying project trust in the parent makes a same-cwd subagent skip project resources', async () => {

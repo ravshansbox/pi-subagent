@@ -1564,6 +1564,10 @@ export default function (pi: ExtensionAPI) {
   const excludeTools = parentOptions.excludeTools ?? [];
   const extensionArgs: string[] = [];
   if (parentOptions.noExtensions) extensionArgs.push('--no-extensions');
+  if (parentOptions.noContextFiles) extensionArgs.push('--no-context-files');
+  if (parentOptions.noSkills) extensionArgs.push('--no-skills');
+  if (parentOptions.noPromptTemplates) extensionArgs.push('--no-prompt-templates');
+  if (parentOptions.noThemes) extensionArgs.push('--no-themes');
   for (const source of parentOptions.extensions ?? []) {
     extensionArgs.push(
       '-e',
