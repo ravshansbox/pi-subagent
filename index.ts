@@ -477,6 +477,7 @@ interface SingleAgentOptions {
 }
 
 function expandHome(cwd: string): string {
+  if (process.platform === 'win32' && cwd.startsWith('~\\')) cwd = `~/${cwd.slice(2)}`;
   if (cwd === '~') return os.homedir();
   if (cwd.startsWith('~/')) return path.join(os.homedir(), cwd.slice(2));
   return cwd;
@@ -495,9 +496,6 @@ function normalizeShellPath(shellPath: string): string {
       const suffix = match[2]?.replaceAll('/', '\\');
       normalized = `${match[1]!.toUpperCase()}:\\${suffix ?? ''}`;
     }
-  }
-  if (process.platform === 'win32' && normalized.startsWith('~\\')) {
-    normalized = `~/${normalized.slice(2)}`;
   }
   normalized = expandHome(normalized);
   return normalized.startsWith('file://') ? fileURLToPath(normalized) : normalized;
