@@ -235,8 +235,7 @@ function getFinalOutput(messages: Message[]): string {
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i]!;
     if (msg.role === 'assistant') {
-      const texts = msg.content.flatMap((part) => (part.type === 'text' ? [part.text] : []));
-      if (texts.length > 0) return texts.join('\n\n');
+      return msg.content.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n\n');
     }
   }
   return '';
