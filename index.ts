@@ -80,6 +80,7 @@ const EXITED_BASH_JOB_POLL_MS = 1000;
 const MAX_BACKGROUND_BASH_LOG_BYTES = 10 * 1024 * 1024;
 const PROCESS_JOB_ENV = 'PI_SUBAGENT_PROCESS_JOB';
 const PROCESS_JOB_FILES_ENV = 'PI_SUBAGENT_PROCESS_JOB_FILES';
+const ACTIVE_TOOLS_ENV = 'PI_SUBAGENT_ACTIVE_TOOLS';
 const BACKGROUND_BASH_TRUNCATION_NOTICE = '\n[output truncated: log limit of 10 MiB reached]\n';
 const execFileAsync = promisify(execFile);
 
@@ -401,6 +402,7 @@ interface ParentSettings {
   depth: number;
   maxDepth: number;
   tools: string[];
+  activeTools: string[];
   excludeTools: string[];
   extensionArgs: string[];
 }
@@ -619,6 +621,7 @@ async function runSingleAgent({
           ...withResolvedAgentDir(createJobEnvironment(marker, shellRecord)),
           PI_SUBAGENT_DEPTH: String(settings.depth + 1),
           PI_SUBAGENT_MAX_DEPTH: String(settings.maxDepth),
+          [ACTIVE_TOOLS_ENV]: JSON.stringify(settings.activeTools),
         },
         shell: false,
         detached: true,
@@ -1884,6 +1887,7 @@ async function runSubagent(
     depth: number;
     maxDepth: number;
     tools: string[];
+    activeTools: string[];
     excludeTools: string[];
     extensionArgs: string[];
   },
@@ -2023,12 +2027,22 @@ export default function (pi: ExtensionAPI) {
   }
   const depth = Number(process.env['PI_SUBAGENT_DEPTH']) || 0;
   const inheritedMaxDepthText = process.env['PI_SUBAGENT_MAX_DEPTH'];
+  const activeToolsText = process.env[ACTIVE_TOOLS_ENV];
+  let inheritedActiveTools: string[] | undefined;
+  if (activeToolsText) {
+    try {
+      const parsed: unknown = JSON.parse(activeToolsText);
+      if (Array.isArray(parsed) && parsed.every((name) => typeof name === 'string'))
+        inheritedActiveTools = parsed;
+    } catch {
+      inheritedActiveTools = undefined;
+    }
+  }
   const inheritedMaxDepth =
     inheritedMaxDepthText && isValidMaxDepth(Number(inheritedMaxDepthText))
       ? Number(inheritedMaxDepthText)
       : undefined;
   const effectiveMaxDepth = inheritedMaxDepth ?? DEFAULT_MAX_DEPTH;
-  if (effectiveMaxDepth > 0 && depth >= effectiveMaxDepth) return;
 
   const getConfiguredMaxDepth = () => {
     const settings = pi.getSettings() as { subagent?: { maxDepth?: unknown } };
@@ -2042,7 +2056,11 @@ export default function (pi: ExtensionAPI) {
   };
 
   pi.on('session_start', (_event, ctx) => {
-    if (depth > 0 || !ctx.hasUI) return;
+    if (depth > 0) {
+      if (inheritedActiveTools) pi.setActiveTools(inheritedActiveTools);
+      return;
+    }
+    if (!ctx.hasUI) return;
     const maxDepth = getConfiguredMaxDepth();
     if (maxDepth === undefined || isValidMaxDepth(maxDepth)) return;
     ctx.ui.notify(
@@ -2050,6 +2068,8 @@ export default function (pi: ExtensionAPI) {
       'error',
     );
   });
+
+  if (effectiveMaxDepth > 0 && depth >= effectiveMaxDepth) return;
 
   const backgroundJobs = new Map<
     number,
@@ -2398,7 +2418,7 @@ export default function (pi: ExtensionAPI) {
             tool.exposure === 'deferred',
         )
         .map((tool) => tool.name);
-      const nesting = { ...getNesting(), tools, excludeTools, extensionArgs };
+      const nesting = { ...getNesting(), tools, activeTools, excludeTools, extensionArgs };
       const canRunInBackground = depth === 0 && (ctx.mode === 'tui' || ctx.mode === 'rpc');
       if (!canRunInBackground || !params.background)
         return runSubagent(params, signal, onUpdate, ctx, nesting, trackSubagentJob);
