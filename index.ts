@@ -836,6 +836,14 @@ function recordShellPidCommand(env: NodeJS.ProcessEnv = process.env): string {
     .join('\n');
 }
 
+function forwardShellSignalsCommand(): string {
+  return [
+    `trap 'trap - TERM; kill -TERM 0' TERM`,
+    `trap 'trap - HUP; kill -HUP 0' HUP`,
+    `trap 'trap - INT; kill -TERM 0' INT`,
+  ].join('\n');
+}
+
 function registerProcessJobTracking(pi: ExtensionAPI): void {
   if (!process.env[PROCESS_JOB_FILES_ENV]) return;
   pi.on('tool_call', (event) => {
@@ -2246,8 +2254,16 @@ export default function (pi: ExtensionAPI) {
         const shellRecord = createJobShellRecord();
         const env = withPiBinDir(createJobEnvironment(marker, shellRecord));
         const recordCommand = recordShellPidCommand(env);
+        const signalCommand = forwardShellSignalsCommand();
         const gateCommand = process.platform === 'darwin' ? waitForJobGateCommand(shellRecord) : '';
-        const command = [settings.shellCommandPrefix, recordCommand, gateCommand, params.command]
+        const wrappedCommand = `{\n:\n${params.command}\n} &\nwait $!`;
+        const command = [
+          settings.shellCommandPrefix,
+          recordCommand,
+          signalCommand,
+          gateCommand,
+          wrappedCommand,
+        ]
           .filter(Boolean)
           .join('\n');
         const transport = shellConfig.commandTransport ?? 'argv';
