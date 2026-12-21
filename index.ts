@@ -451,6 +451,7 @@ interface SingleAgentOptions {
   onUpdate: OnUpdateCallback | undefined;
   updateOnSpawn?: boolean;
   makeDetails: (results: SingleResult[]) => SubagentDetails;
+  trackJob: (job: TrackedProcessJob) => () => void;
 }
 
 function expandHome(cwd: string): string {
@@ -479,6 +480,7 @@ async function runSingleAgent({
   onUpdate,
   updateOnSpawn,
   makeDetails,
+  trackJob,
 }: SingleAgentOptions): Promise<SingleResult> {
   const settings = applyOverride(parent, override ?? {}, modelRegistry);
   const effectiveCwd = cwd === undefined ? defaultCwd : path.resolve(defaultCwd, expandHome(cwd));
@@ -555,6 +557,7 @@ async function runSingleAgent({
   const marker = randomUUID();
   const shellRecord = createJobShellRecord();
   let exitCode = 1;
+  let spawnedJob: TrackedProcessJob | undefined;
   try {
     exitCode = await new Promise<number>((resolve) => {
       const invocation = getPiInvocation(args, Boolean(runtimeKey));
@@ -587,8 +590,14 @@ async function runSingleAgent({
         trackedUniqueIds: new Set(),
         shellRecord,
       };
-      let finished = false;
-      void trackJobDescendants(job, () => !finished);
+      spawnedJob = job;
+      const markJobExited = trackJob(job);
+      let notifiedExit = false;
+      const notifyJobExit = () => {
+        if (notifiedExit) return;
+        notifiedExit = true;
+        markJobExited();
+      };
       const keyPipe = proc.stdio[3];
       if (keyPipe instanceof Writable) {
         keyPipe.on('error', () => {});
@@ -658,7 +667,7 @@ async function runSingleAgent({
       });
 
       proc.on('close', (code) => {
-        finished = true;
+        notifyJobExit();
         stopWatchingAbort();
         if (buffer.trim()) processLine(buffer);
         const finish = () => resolve(code ?? 1);
@@ -667,7 +676,7 @@ async function runSingleAgent({
       });
 
       proc.on('error', (error) => {
-        finished = true;
+        notifyJobExit();
         stopWatchingAbort();
         currentResult.errorMessage = error.message;
         const finish = () => resolve(1);
@@ -676,7 +685,7 @@ async function runSingleAgent({
       });
     });
   } finally {
-    removeJobShellRecord(shellRecord);
+    if (!spawnedJob) removeJobShellRecord(shellRecord);
   }
 
   currentResult.exitCode = exitCode;
@@ -1259,6 +1268,7 @@ interface RunContext {
   onUpdate: OnUpdateCallback | undefined;
   limit: (output: string) => string;
   limitPrevious: (output: string) => string;
+  trackJob: (job: TrackedProcessJob) => () => void;
 }
 
 async function runChain(
@@ -1272,6 +1282,7 @@ async function runChain(
     onUpdate,
     limit,
     limitPrevious,
+    trackJob,
   }: RunContext,
 ): Promise<SubagentResult> {
   if (chain.length > MAX_CHAIN_STEPS)
@@ -1320,6 +1331,7 @@ async function runChain(
       signal,
       onUpdate: chainUpdate,
       makeDetails: chainDetails,
+      trackJob,
     });
     results.push(result);
 
@@ -1345,7 +1357,16 @@ async function runChain(
 
 async function runParallel(
   tasks: SubagentItem[],
-  { defaultCwd, parent, projectTrusted, modelRegistry, signal, onUpdate, limit }: RunContext,
+  {
+    defaultCwd,
+    parent,
+    projectTrusted,
+    modelRegistry,
+    signal,
+    onUpdate,
+    limit,
+    trackJob,
+  }: RunContext,
 ): Promise<SubagentResult> {
   if (tasks.length > MAX_PARALLEL_TASKS)
     return {
@@ -1400,6 +1421,7 @@ async function runParallel(
         },
         updateOnSpawn: true,
         makeDetails: makeDetails('parallel'),
+        trackJob,
       });
       allResults[index] = result;
       emitParallelUpdate();
@@ -1430,7 +1452,16 @@ async function runParallel(
 async function runSingle(
   task: string,
   cwd: string | undefined,
-  { defaultCwd, parent, projectTrusted, modelRegistry, signal, onUpdate, limit }: RunContext,
+  {
+    defaultCwd,
+    parent,
+    projectTrusted,
+    modelRegistry,
+    signal,
+    onUpdate,
+    limit,
+    trackJob,
+  }: RunContext,
 ): Promise<SubagentResult> {
   const result = await runSingleAgent({
     defaultCwd,
@@ -1443,6 +1474,7 @@ async function runSingle(
     signal,
     onUpdate,
     makeDetails: makeDetails('single'),
+    trackJob,
   });
   if (isFailedResult(result)) {
     const reason = result.stopReason && result.stopReason !== 'stop' ? result.stopReason : 'failed';
@@ -1470,6 +1502,7 @@ async function runSubagent(
     excludeTools: string[];
     extensionArgs: string[];
   },
+  trackJob: (job: TrackedProcessJob) => () => void,
   background = false,
 ): Promise<SubagentResult> {
   const maxOutputBytes = params.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
@@ -1491,6 +1524,7 @@ async function runSubagent(
     limit: (output) => truncateOutput(output, maxOutputBytes, background ? 'discarded' : 'details'),
     limitPrevious: (output) =>
       truncateOutput(output, maxOutputBytes, background ? 'discarded' : 'neutral'),
+    trackJob,
   };
 
   const { chain = [], tasks = [], task } = params;
@@ -1637,17 +1671,31 @@ export default function (pi: ExtensionAPI) {
     { controller: AbortController; done: Promise<SubagentResult> }
   >();
   const backgroundBashJobs = new Map<number, BackgroundBashJob>();
+  const subagentJobs = new Map<number, TrackedProcessJob>();
   let nextJobId = 1;
 
-  const forgetStoppedBashJob = async (jobId: number, job: BackgroundBashJob) => {
-    while (backgroundBashJobs.has(jobId)) {
+  const forgetStoppedJob = async <Job extends TrackedProcessJob>(
+    jobs: Map<number, Job>,
+    jobId: number,
+    job: Job,
+  ) => {
+    while (jobs.has(jobId)) {
       if ((await hasLiveJobDescendants(job)) === false) {
-        backgroundBashJobs.delete(jobId);
+        jobs.delete(jobId);
         removeJobShellRecord(job.shellRecord);
         return;
       }
       await delay(EXITED_BASH_JOB_POLL_MS, undefined, { ref: false });
     }
+  };
+
+  const trackSubagentJob = (job: TrackedProcessJob) => {
+    const jobId = nextJobId++;
+    subagentJobs.set(jobId, job);
+    void trackJobDescendants(job, () => subagentJobs.has(jobId));
+    return () => {
+      void forgetStoppedJob(subagentJobs, jobId, job);
+    };
   };
 
   const updateStatus = (ctx: ExtensionContext) => {
@@ -1665,11 +1713,14 @@ export default function (pi: ExtensionAPI) {
     for (const job of jobs) job.controller.abort();
     const bashJobs = [...backgroundBashJobs.values()];
     backgroundBashJobs.clear();
+    const trackedSubagentJobs = [...subagentJobs.values()];
+    subagentJobs.clear();
     await Promise.allSettled([
       ...jobs.map((job) => job.done),
       ...bashJobs.flatMap((job) => [stopJob(job), job.exited]),
+      ...trackedSubagentJobs.map((job) => stopJob(job)),
     ]);
-    for (const job of bashJobs) removeJobShellRecord(job.shellRecord);
+    for (const job of [...bashJobs, ...trackedSubagentJobs]) removeJobShellRecord(job.shellRecord);
   });
 
   pi.registerTool({
@@ -1860,7 +1911,7 @@ export default function (pi: ExtensionAPI) {
             }
             resolveFinished(summary);
             if (!backgroundBashJobs.has(jobId)) return;
-            void forgetStoppedBashJob(jobId, job);
+            void forgetStoppedJob(backgroundBashJobs, jobId, job);
             if (waitsForExit) return;
             pi.sendMessage(
               { customType: 'background-bash-result', content: summary, display: true },
@@ -1942,7 +1993,7 @@ export default function (pi: ExtensionAPI) {
       const nesting = { ...getNesting(), tools, excludeTools, extensionArgs };
       const canRunInBackground = depth === 0 && (ctx.mode === 'tui' || ctx.mode === 'rpc');
       if (!canRunInBackground || !params.background)
-        return runSubagent(params, signal, onUpdate, ctx, nesting);
+        return runSubagent(params, signal, onUpdate, ctx, nesting, trackSubagentJob);
 
       if (backgroundJobs.size >= MAX_BACKGROUND_JOBS)
         return {
@@ -1958,7 +2009,15 @@ export default function (pi: ExtensionAPI) {
 
       const jobId = nextJobId++;
       const controller = new AbortController();
-      const done = runSubagent(params, controller.signal, undefined, ctx, nesting, true);
+      const done = runSubagent(
+        params,
+        controller.signal,
+        undefined,
+        ctx,
+        nesting,
+        trackSubagentJob,
+        true,
+      );
       backgroundJobs.set(jobId, { controller, done });
       updateStatus(ctx);
       done.then(
