@@ -14,6 +14,7 @@ import {
   type ExtensionContext,
   formatReadLineRange,
   getMarkdownTheme,
+  isToolCallEventType,
   type ModelRuntime,
   parseArgs,
   resolveCliModel,
@@ -53,8 +54,6 @@ const EXITED_BASH_JOB_POLL_MS = 1000;
 const MAX_BACKGROUND_BASH_LOG_BYTES = 10 * 1024 * 1024;
 const PROCESS_JOB_ENV = 'PI_SUBAGENT_PROCESS_JOB';
 const PROCESS_JOB_FILES_ENV = 'PI_SUBAGENT_PROCESS_JOB_FILES';
-const PROCESS_JOB_HOOK_ENV = 'PI_SUBAGENT_PROCESS_HOOK';
-const PREVIOUS_BASH_ENV_ENV = 'PI_SUBAGENT_PREVIOUS_BASH_ENV';
 const BACKGROUND_BASH_TRUNCATION_NOTICE = '\n[output truncated: log limit of 10 MiB reached]\n';
 const execFileAsync = promisify(execFile);
 
@@ -461,6 +460,8 @@ async function runSingleAgent({
   }
   if (settings.thinkingLevel) args.push('--thinking', settings.thinkingLevel);
   args.push(...settings.extensionArgs);
+  const selfExtensionPath = fileURLToPath(import.meta.url);
+  if (!settings.extensionArgs.includes(selfExtensionPath)) args.push('-e', selfExtensionPath);
   args.push('--tools', settings.tools.join(','));
   if (settings.excludeTools.length > 0)
     args.push('--exclude-tools', settings.excludeTools.join(','));
@@ -724,39 +725,25 @@ interface TrackedProcessJob {
   shellRecord: JobShellRecord;
 }
 
-let bashEnvHookPath: string | undefined;
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
 
-function ensureBashEnvHook(): string {
-  const inherited = process.env[PROCESS_JOB_HOOK_ENV];
-  if (inherited && fs.existsSync(inherited)) return inherited;
-  if (bashEnvHookPath) return bashEnvHookPath;
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-subagent-hook-'));
-  bashEnvHookPath = path.join(directory, 'bash-env.sh');
-  fs.writeFileSync(
-    bashEnvHookPath,
-    [
-      'if [ -n "${PI_SUBAGENT_PROCESS_JOB_FILES:-}" ]; then',
-      '  IFS=\',\' read -ra __pi_job_files <<< "$PI_SUBAGENT_PROCESS_JOB_FILES"',
-      '  for __pi_job_file in "${__pi_job_files[@]}"; do',
-      '    if [ -n "$__pi_job_file" ]; then',
-      '      printf \'%s\\n\' "$$" >> "$__pi_job_file" 2>/dev/null || true',
-      '    fi',
-      '  done',
-      '  unset __pi_job_files __pi_job_file',
-      'fi',
-      'if [ -n "${PI_SUBAGENT_PREVIOUS_BASH_ENV:-}" ] && [ -r "$PI_SUBAGENT_PREVIOUS_BASH_ENV" ]; then',
-      '  . "$PI_SUBAGENT_PREVIOUS_BASH_ENV"',
-      'fi',
-    ].join('\n'),
-  );
-  process.once('exit', () => {
-    try {
-      fs.rmSync(directory, { recursive: true, force: true });
-    } catch {
-      // The temporary directory may already be gone.
-    }
+function recordShellPidCommand(env: NodeJS.ProcessEnv = process.env): string {
+  return (env[PROCESS_JOB_FILES_ENV] ?? '')
+    .split(',')
+    .filter(Boolean)
+    .map((file) => `printf '%s\\n' "$$" >> ${shellQuote(file)} 2>/dev/null || true`)
+    .join('\n');
+}
+
+function registerProcessJobTracking(pi: ExtensionAPI): void {
+  if (!process.env[PROCESS_JOB_FILES_ENV]) return;
+  pi.on('tool_call', (event) => {
+    if (!isToolCallEventType('bash', event)) return;
+    const prefix = recordShellPidCommand();
+    if (prefix) event.input.command = `${prefix}\n${event.input.command}`;
   });
-  return bashEnvHookPath;
 }
 
 function createJobShellRecord(): JobShellRecord {
@@ -784,23 +771,14 @@ function readJobShellPids(record: JobShellRecord): Set<number> {
 }
 
 function createJobEnvironment(marker: string, shellRecord: JobShellRecord): NodeJS.ProcessEnv {
-  const hookPath = ensureBashEnvHook();
   const inheritedFiles = process.env[PROCESS_JOB_FILES_ENV];
-  const env: NodeJS.ProcessEnv = {
+  return {
     ...process.env,
     [PROCESS_JOB_ENV]: jobMarkerValue(marker),
     [PROCESS_JOB_FILES_ENV]: inheritedFiles
       ? `${inheritedFiles},${shellRecord.file}`
       : shellRecord.file,
-    BASH_ENV: hookPath,
-    [PROCESS_JOB_HOOK_ENV]: hookPath,
   };
-  const inheritedHook = process.env[PROCESS_JOB_HOOK_ENV];
-  const previousBashEnv = process.env['BASH_ENV'];
-  if (previousBashEnv && previousBashEnv !== hookPath && previousBashEnv !== inheritedHook) {
-    env[PREVIOUS_BASH_ENV_ENV] = previousBashEnv;
-  }
-  return env;
 }
 
 interface BackgroundBashJob extends TrackedProcessJob {
@@ -1364,6 +1342,7 @@ function isValidMaxDepth(value: unknown): value is number {
 }
 
 export default function (pi: ExtensionAPI) {
+  registerProcessJobTracking(pi);
   const parentOptions = parseArgs(process.argv.slice(2));
   const excludeTools = parentOptions.excludeTools ?? [];
   const extensionArgs: string[] = [];
@@ -1545,12 +1524,18 @@ export default function (pi: ExtensionAPI) {
         };
         const marker = randomUUID();
         const shellRecord = createJobShellRecord();
-        const child = spawn('bash', ['-c', params.command], {
-          cwd: ctx.cwd,
-          env: createJobEnvironment(marker, shellRecord),
-          stdio: ['ignore', 'pipe', 'pipe'],
-          detached: true,
-        });
+        const env = createJobEnvironment(marker, shellRecord);
+        const command = recordShellPidCommand(env);
+        const child = spawn(
+          'bash',
+          ['-c', command ? `${command}\n${params.command}` : params.command],
+          {
+            cwd: ctx.cwd,
+            env,
+            stdio: ['ignore', 'pipe', 'pipe'],
+            detached: true,
+          },
+        );
         let childExited = false;
         let openOutputStreams = 0;
         let resolveOutputStreams = () => {};
