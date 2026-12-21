@@ -1484,8 +1484,7 @@ function collectJobPids(
 async function hasLiveJobDescendants(job: TrackedProcessJob): Promise<boolean | undefined> {
   const table = await readProcessTable(job);
   if (!table) return undefined;
-  const markerPids = await listJobMarkerPids(job.marker);
-  if (!markerPids) return undefined;
+  const markerPids = (await listJobMarkerPids(job.marker)) ?? new Set<number>();
   return collectJobPids(job, table, markerPids).size > 0;
 }
 
@@ -2057,7 +2056,7 @@ export default function (pi: ExtensionAPI) {
     job: Job,
   ) => {
     while (jobs.has(jobId)) {
-      if ((await hasLiveJobDescendants(job)) === false) {
+      if ((await hasLiveJobDescendants(job)) !== true) {
         jobs.delete(jobId);
         removeJobShellRecord(job.shellRecord);
         return;
