@@ -446,6 +446,12 @@ function expandHome(cwd: string): string {
   return cwd;
 }
 
+function resolveParentResource(source: string): string {
+  return /^(?:(?:npm|git|github|https?|ssh|builtin):|file:\/\/)/.test(source.trim())
+    ? source
+    : path.resolve(expandHome(source));
+}
+
 async function runSingleAgent({
   defaultCwd,
   parent,
@@ -1578,12 +1584,10 @@ export default function (pi: ExtensionAPI) {
   if (parentOptions.noPromptTemplates) extensionArgs.push('--no-prompt-templates');
   if (parentOptions.noThemes) extensionArgs.push('--no-themes');
   for (const source of parentOptions.extensions ?? []) {
-    extensionArgs.push(
-      '-e',
-      /^(?:(?:npm|git|github|https?|ssh|builtin):|file:\/\/)/.test(source.trim())
-        ? source
-        : path.resolve(expandHome(source)),
-    );
+    extensionArgs.push('-e', resolveParentResource(source));
+  }
+  for (const source of parentOptions.skills ?? []) {
+    extensionArgs.push('--skill', resolveParentResource(source));
   }
   const depth = Number(process.env['PI_SUBAGENT_DEPTH']) || 0;
   const inheritedMaxDepthText = process.env['PI_SUBAGENT_MAX_DEPTH'];
