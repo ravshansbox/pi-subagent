@@ -48,6 +48,15 @@ const STDERR_CAP = 50 * 1024;
 const DEFAULT_MAX_DEPTH = 2;
 const SHUTDOWN_GRACE_MS = 5000;
 const JOB_POLL_MS = 50;
+
+function canonicalPath(target: string): string {
+  const resolved = path.resolve(target);
+  try {
+    return fs.realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
+}
 const BASH_DESCENDANT_POLL_MS = 100;
 const BASH_STREAM_CLOSE_GRACE_MS = 100;
 const EXITED_BASH_JOB_POLL_MS = 1000;
@@ -467,7 +476,7 @@ async function runSingleAgent({
     args.push('--exclude-tools', settings.excludeTools.join(','));
   if (!settings.tools.some((tool) => tool.startsWith('mcp__') || MCP_RESOURCE_TOOLS.has(tool)))
     args.push('--no-mcp');
-  if (path.resolve(effectiveCwd) === path.resolve(defaultCwd)) {
+  if (canonicalPath(effectiveCwd) === canonicalPath(defaultCwd)) {
     args.push(projectTrusted ? '--approve' : '--no-approve');
   }
   const model =

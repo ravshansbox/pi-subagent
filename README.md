@@ -27,7 +27,7 @@ If you start Pi with `--api-key`, subagents using the same provider can use that
 
 Set a subagent's working directory with the optional `cwd` field. A relative `cwd` resolves against the session directory, and a leading `~` expands to your home folder.
 
-Subagents whose working directory matches the parent's receive the parent's project trust decision as `--approve` or `--no-approve`. Subagents in a different directory receive neither flag and resolve project trust themselves.
+Subagents whose working directory resolves to the parent's directory (including through symlinks) receive the parent's project trust decision as `--approve` or `--no-approve`. Subagents in a different directory receive neither flag and resolve project trust themselves.
 
 Before choosing overrides, the model can use three tools to see which providers and models subagents can use:
 
