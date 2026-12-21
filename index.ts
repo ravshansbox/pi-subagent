@@ -814,7 +814,42 @@ interface ProcessEntry {
   start: string;
 }
 
+async function readLinuxProcessTable(): Promise<Map<number, ProcessEntry> | undefined> {
+  try {
+    const table = new Map<number, ProcessEntry>();
+    for (const entry of fs.readdirSync('/proc')) {
+      if (!/^\d+$/.test(entry)) continue;
+      let stat: string;
+      try {
+        stat = fs.readFileSync(`/proc/${entry}/stat`, 'utf8');
+      } catch {
+        continue;
+      }
+      const close = stat.lastIndexOf(')');
+      if (close === -1) continue;
+      const fields = stat
+        .slice(close + 2)
+        .trim()
+        .split(/\s+/);
+      const state = fields[0];
+      const ppid = Number(fields[1]);
+      const pgid = Number(fields[2]);
+      const start = fields[19];
+      if (state === undefined || start === undefined) continue;
+      if (!Number.isInteger(ppid) || !Number.isInteger(pgid)) continue;
+      table.set(Number(entry), { ppid, pgid, state, start });
+    }
+    return table;
+  } catch {
+    return undefined;
+  }
+}
+
 async function readProcessTable(): Promise<Map<number, ProcessEntry> | undefined> {
+  if (process.platform === 'linux') {
+    const table = await readLinuxProcessTable();
+    if (table) return table;
+  }
   try {
     const { stdout } = await execFileAsync('ps', [
       '-A',
@@ -963,13 +998,26 @@ async function stopJob(job: TrackedProcessJob): Promise<void> {
   const deadline = performance.now() + SHUTDOWN_GRACE_MS;
   while (true) {
     const table = await readProcessTable();
-    if (!table) return;
-    const markerPids = await listJobMarkerPids(job.marker);
-    if (!markerPids) return;
-    const pids = collectJobPids(job, table, markerPids);
+    const markerPids = table ? await listJobMarkerPids(job.marker) : undefined;
+    const pids =
+      table && markerPids
+        ? collectJobPids(job, table, markerPids)
+        : new Set(
+            job.child.pid !== undefined &&
+              job.child.exitCode === null &&
+              job.child.signalCode === null
+              ? [job.child.pid]
+              : [],
+          );
     if (pids.size === 0) return;
     const signal = performance.now() >= deadline ? 'SIGKILL' : 'SIGTERM';
-    for (const pid of pids) signalProcess(pid, signal);
+    if (!table || !markerPids) {
+      let signalled = false;
+      for (const pid of pids) signalled = signalProcess(pid, signal) || signalled;
+      if (!signalled) return;
+    } else {
+      for (const pid of pids) signalProcess(pid, signal);
+    }
     await delay(JOB_POLL_MS);
   }
 }
