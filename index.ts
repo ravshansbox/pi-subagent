@@ -479,6 +479,27 @@ function expandHome(cwd: string): string {
   return cwd;
 }
 
+function normalizeShellPath(shellPath: string): string {
+  let normalized = shellPath;
+  if (
+    process.platform === 'win32' &&
+    normalized.startsWith('/') &&
+    !normalized.startsWith('//') &&
+    !normalized.includes('\\')
+  ) {
+    const match = normalized.match(/^\/(?:mnt\/|cygdrive\/)?([a-z])(?:\/(.*))?$/i);
+    if (match) {
+      const suffix = match[2]?.replaceAll('/', '\\');
+      normalized = `${match[1]!.toUpperCase()}:\\${suffix ?? ''}`;
+    }
+  }
+  if (process.platform === 'win32' && normalized.startsWith('~\\')) {
+    normalized = `~/${normalized.slice(2)}`;
+  }
+  normalized = expandHome(normalized);
+  return normalized.startsWith('file://') ? fileURLToPath(normalized) : normalized;
+}
+
 function resolveParentResource(source: string): string {
   return /^(?:(?:npm|git|github|https?|ssh|builtin):|file:\/\/)/.test(source.trim())
     ? source
@@ -2135,7 +2156,9 @@ export default function (pi: ExtensionAPI) {
         const settings = pi.getSettings();
         let shellConfig: ReturnType<typeof getShellConfig>;
         try {
-          shellConfig = getShellConfig(settings.shellPath);
+          shellConfig = getShellConfig(
+            settings.shellPath ? normalizeShellPath(settings.shellPath) : settings.shellPath,
+          );
         } catch (error) {
           return {
             content: [
