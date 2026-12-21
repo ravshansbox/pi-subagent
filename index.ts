@@ -357,6 +357,7 @@ interface ParentSettings {
   depth: number;
   maxDepth: number;
   tools: string[];
+  excludeTools: string[];
   extensionArgs: string[];
 }
 
@@ -458,6 +459,8 @@ async function runSingleAgent({
   if (settings.thinkingLevel) args.push('--thinking', settings.thinkingLevel);
   args.push(...settings.extensionArgs);
   args.push('--tools', settings.tools.join(','));
+  if (settings.excludeTools.length > 0)
+    args.push('--exclude-tools', settings.excludeTools.join(','));
   if (!settings.tools.some((tool) => tool.startsWith('mcp__') || MCP_RESOURCE_TOOLS.has(tool)))
     args.push('--no-mcp');
   if (path.resolve(effectiveCwd) === path.resolve(defaultCwd)) {
@@ -1096,6 +1099,7 @@ async function runSubagent(
     depth: number;
     maxDepth: number;
     tools: string[];
+    excludeTools: string[];
     extensionArgs: string[];
   },
   background = false,
@@ -1215,6 +1219,7 @@ function isValidMaxDepth(value: unknown): value is number {
 
 export default function (pi: ExtensionAPI) {
   const parentOptions = parseArgs(process.argv.slice(2));
+  const excludeTools = parentOptions.excludeTools ?? [];
   const extensionArgs: string[] = [];
   if (parentOptions.noExtensions) extensionArgs.push('--no-extensions');
   for (const source of parentOptions.extensions ?? []) {
@@ -1541,7 +1546,7 @@ export default function (pi: ExtensionAPI) {
             tool.exposure === 'deferred',
         )
         .map((tool) => tool.name);
-      const nesting = { ...getNesting(), tools, extensionArgs };
+      const nesting = { ...getNesting(), tools, excludeTools, extensionArgs };
       const canRunInBackground = depth === 0 && (ctx.mode === 'tui' || ctx.mode === 'rpc');
       if (!canRunInBackground || !params.background)
         return runSubagent(params, signal, onUpdate, ctx, nesting);

@@ -17,7 +17,8 @@ async function delegate(
   setup: (directory: string) => Promise<void> = async () => {},
   subagentCwd = '.',
   providerSource: 'models.json' | 'provider.ts' = 'models.json',
-): Promise<{ active: string[]; reachable: string[] }> {
+  options: { waitFor?: string; readParent?: boolean } = {},
+): Promise<{ active: string[]; reachable: string[]; parentReachable?: string[] }> {
   const directory = await mkdtemp(join(tmpdir(), 'pi-subagent-tools-'));
   await setup(directory);
   let requestCount = 0;
@@ -87,7 +88,7 @@ async function delegate(
 export default function (pi) {
   pi.on('before_agent_start', async () => {
     const reachable = () => pi.getAllTools().filter((tool) => tool.exposure !== 'hidden').map((tool) => tool.name);
-    for (let attempt = 0; attempt < 50 && !reachable().some((name) => name.startsWith('mcp__')); attempt++) {
+    for (let attempt = 0; attempt < 50 && !reachable().some((name) => ${options.waitFor ?? "name.startsWith('mcp__')"}); attempt++) {
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
     writeFileSync(
@@ -139,7 +140,13 @@ export default function (pi) {
       JSON.stringify(delegation?.result?.content),
     );
     assert.equal(delegation?.result?.content?.[0]?.text, 'Done');
-    return JSON.parse(await readFile(join(directory, subagentCwd, 'tools-1.json'), 'utf8'));
+    const childTools = JSON.parse(
+      await readFile(join(directory, subagentCwd, 'tools-1.json'), 'utf8'),
+    );
+    const parentReachable = options.readParent
+      ? JSON.parse(await readFile(join(directory, 'tools-0.json'), 'utf8')).reachable
+      : undefined;
+    return { ...childTools, ...(parentReachable ? { parentReachable } : {}) };
   } finally {
     server.closeAllConnections();
     server.close();
@@ -205,6 +212,57 @@ test('user who removes MCP tools from Pi gets a subagent without MCP tools', asy
     reachable.filter((name) => name.startsWith('mcp__')),
     [],
   );
+});
+
+test('user who excludes MCP tools gets a subagent without server tools when the server also has resources', async () => {
+  const resourceTools = ['list_mcp_resource_templates', 'list_mcp_resources', 'read_mcp_resource'];
+  const { reachable, parentReachable } = await delegate(
+    ['--exclude-tools', 'mcp__*'],
+    async (directory) => {
+      await writeFile(
+        join(directory, 'both-server.mjs'),
+        `import { createInterface } from 'node:readline';
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const message = JSON.parse(line);
+  if (message.id === undefined) return;
+  const result =
+    message.method === 'initialize'
+      ? { protocolVersion: message.params.protocolVersion, capabilities: { tools: {}, resources: {} }, serverInfo: { name: 'docs', version: '1.0.0' } }
+      : message.method === 'tools/list'
+        ? { tools: [{ name: 'fetch', description: 'fetch', inputSchema: { type: 'object', properties: {} } }] }
+        : message.method === 'resources/list'
+          ? { resources: [{ uri: 'file:///doc.txt', name: 'doc.txt' }] }
+          : message.method === 'resources/templates/list'
+            ? { resourceTemplates: [] }
+            : {};
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }) + '\\n');
+});`,
+      );
+      await writeFile(
+        join(directory, 'mcp.json'),
+        JSON.stringify({
+          mcpServers: {
+            docs: {
+              command: process.execPath,
+              args: [join(directory, 'both-server.mjs')],
+            },
+          },
+        }),
+      );
+    },
+    '.',
+    'models.json',
+    { waitFor: "name === 'list_mcp_resources'", readParent: true },
+  );
+  assert.deepEqual(
+    parentReachable?.filter((name) => resourceTools.includes(name)).sort(),
+    resourceTools,
+  );
+  assert.deepEqual(
+    reachable.filter((name) => name.startsWith('mcp__')),
+    [],
+  );
+  assert.deepEqual(reachable.filter((name) => resourceTools.includes(name)).sort(), resourceTools);
 });
 
 const greetTool = `export default function (pi) {
