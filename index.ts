@@ -1680,6 +1680,7 @@ export default function (pi: ExtensionAPI) {
     extensionArgs.push('--skill', resolveParentResource(source));
   }
   for (const [name, value] of parentOptions.unknownFlags) {
+    if (name === 'agent-dir') continue;
     extensionArgs.push(`--${name}`);
     if (typeof value === 'string') extensionArgs.push(value);
   }
