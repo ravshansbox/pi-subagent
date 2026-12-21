@@ -616,7 +616,7 @@ async function runSingleAgent({
       const proc = spawn(spawnCommand, spawnArgs, {
         cwd: effectiveCwd,
         env: {
-          ...createJobEnvironment(marker, shellRecord),
+          ...withResolvedAgentDir(createJobEnvironment(marker, shellRecord)),
           PI_SUBAGENT_DEPTH: String(settings.depth + 1),
           PI_SUBAGENT_MAX_DEPTH: String(settings.maxDepth),
         },
@@ -894,6 +894,19 @@ function createJobEnvironment(marker: string, shellRecord: JobShellRecord): Node
       ? `${inheritedFiles},${shellRecord.file}`
       : shellRecord.file,
   };
+}
+
+function withResolvedAgentDir(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const agentDir = env['PI_CODING_AGENT_DIR'];
+  if (
+    !agentDir ||
+    path.isAbsolute(agentDir) ||
+    agentDir.startsWith('~') ||
+    agentDir.startsWith('file://')
+  ) {
+    return env;
+  }
+  return { ...env, PI_CODING_AGENT_DIR: path.resolve(agentDir) };
 }
 
 function withPiBinDir(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
