@@ -87,6 +87,11 @@ if (task.includes('length-stderr')) process.stderr.write('startup warning');
 if (task.includes('crash')) process.kill(process.pid, 'SIGKILL');
 const message = {
   role: 'assistant',
+  ...(task.includes('reports-claude-model')
+    ? { provider: 'anthropic', model: 'claude-sonnet-5-6' }
+    : task.includes('reports-slash-model')
+      ? { provider: 'openrouter', model: 'meta-llama/llama-4' }
+      : {}),
   content: task.includes('two-parts')
     ? [{ type: 'text', text: 'part 1' }, { type: 'text', text: 'part 2' }]
     : task.includes('huge-output')
@@ -700,7 +705,7 @@ test('shows the overridden model context window and thinking level', async () =>
     .renderResult(result, { expanded: false }, plainTheme)
     .render(200)
     .map((line) => line.trimEnd());
-  expect(lines).toStrictEqual(['done subagent • gpt-5:high • 0%/100k • 1 turn']);
+  expect(lines).toStrictEqual(['done subagent • openai/gpt-5:high • 0%/100k • 1 turn']);
 });
 
 test('inserts previous output literally in chained tasks', async () => {
@@ -1342,7 +1347,7 @@ test('user viewing a collapsed failure with a blank explicit error sees only the
   expect(lines).toStrictEqual(['failed subagent startup failed']);
 });
 
-test('shows context percentage and short model name without cost', () => {
+test('user viewing a subagent result sees the provider, short model name and context percentage without cost', () => {
   const lines = renderResults('single', [
     {
       label: 'subagent',
@@ -1353,7 +1358,9 @@ test('shows context percentage and short model name without cost', () => {
       messages: messagesWith('a.ts'),
     },
   ]);
-  expect(lines).toStrictEqual(['done subagent • opus-5-5 • 12%/200k • R1k W300 • 2 turns']);
+  expect(lines).toStrictEqual([
+    'done subagent • anthropic/opus-5-5 • 12%/200k • R1k W300 • 2 turns',
+  ]);
 });
 
 test('rounds token counts like the status line', () => {
@@ -1429,7 +1436,7 @@ test('renders the parent context window for a finished subagent', async () => {
     .renderResult(result, { expanded: false }, plainTheme)
     .render(200)
     .map((line) => line.trimEnd());
-  expect(lines).toStrictEqual(['done subagent • opus-5-5 • 0%/200k • 1 turn']);
+  expect(lines).toStrictEqual(['done subagent • anthropic/opus-5-5 • 0%/200k • 1 turn']);
 });
 
 test('shows the thinking level after the model when the model can reason', async () => {
@@ -1440,8 +1447,61 @@ test('shows the thinking level after the model when the model can reason', async
     .renderResult(result, { expanded: false }, plainTheme)
     .render(200)
     .map((line) => line.trimEnd());
-  expect(lines).toStrictEqual(['done subagent • opus-5-5:medium • 0%/200k • 1 turn']);
+  expect(lines).toStrictEqual(['done subagent • anthropic/opus-5-5:medium • 0%/200k • 1 turn']);
 });
+
+for (const mode of ['single', 'parallel', 'chain']) {
+  for (const expanded of [false, true]) {
+    test(`user viewing ${expanded ? 'expanded' : 'collapsed'} ${mode} results sees the provider before the model and thinking level`, () => {
+      const text = renderResult(
+        mode,
+        {
+          exitCode: 0,
+          usage: usedUsage,
+          model: 'anthropic/claude-sonnet-5-6',
+          thinkingLevel: 'medium',
+          messages: [],
+        },
+        expanded,
+      );
+      expect(text).toContain('anthropic/sonnet-5-6:medium • R1k W300 • 2 turns');
+    });
+  }
+}
+
+test('user running a subagent on a model id with a slash sees the whole id after the provider', async () => {
+  const tool = getTool();
+  const result = await tool.execute(
+    '1',
+    { task: 'find bugs', provider: 'openrouter', model: 'meta-llama/llama-4' },
+    undefined,
+    undefined,
+    ctx,
+  );
+  const lines = tool
+    .renderResult(result, { expanded: false }, plainTheme)
+    .render(200)
+    .map((line) => line.trimEnd());
+  expect(lines).toStrictEqual(['done subagent • openrouter/meta-llama/llama-4 • 1 turn']);
+});
+
+for (const [task, expected] of [
+  ['reports-claude-model', 'anthropic/sonnet-5-6'],
+  ['reports-slash-model', 'openrouter/meta-llama/llama-4'],
+] as const) {
+  test(`user running a subagent without a parent model sees ${expected} from its reply`, async () => {
+    const tool = getTool();
+    const result = await tool.execute('1', { task }, undefined, undefined, {
+      ...ctx,
+      model: undefined,
+    });
+    const lines = tool
+      .renderResult(result, { expanded: false }, plainTheme)
+      .render(200)
+      .map((line) => line.trimEnd());
+    expect(lines).toStrictEqual([`done subagent • ${expected} • 1 turn`]);
+  });
+}
 
 test('shows the cache hit rate of the last reply when it is below 80%', async () => {
   const tool = getTool();
@@ -1450,7 +1510,9 @@ test('shows the cache hit rate of the last reply when it is below 80%', async ()
     .renderResult(result, { expanded: false }, plainTheme)
     .render(200)
     .map((line) => line.trimEnd());
-  expect(lines).toStrictEqual(['done subagent • opus-5-5 • 0%/200k • R30 W20 CH30% • 1 turn']);
+  expect(lines).toStrictEqual([
+    'done subagent • anthropic/opus-5-5 • 0%/200k • R30 W20 CH30% • 1 turn',
+  ]);
 });
 
 test('hides the cache hit rate at 80% or above and from totals', () => {

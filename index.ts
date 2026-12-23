@@ -106,7 +106,7 @@ function formatUsageStats(
 ): string {
   const parts: string[] = [];
   if (model) {
-    const name = model.replace(/^.*\//, '').replace(/^claude-/, '');
+    const name = model.replace(/^([^/]*\/)?claude-/, '$1');
     parts.push(thinkingLevel ? `${name}:${thinkingLevel}` : name);
   }
   if (usage.contextTokens && contextWindow) {
@@ -689,7 +689,8 @@ async function runSingleAgent({
               currentResult.usage.cacheHitRate =
                 prompt > 0 ? ((usage.cacheRead || 0) / prompt) * 100 : undefined;
             }
-            if (!currentResult.model && msg.model) currentResult.model = msg.model;
+            if (!currentResult.model && msg.model)
+              currentResult.model = msg.provider ? `${msg.provider}/${msg.model}` : msg.model;
             if (msg.stopReason) currentResult.stopReason = msg.stopReason;
             if (msg.errorMessage) currentResult.errorMessage = msg.errorMessage;
           }
