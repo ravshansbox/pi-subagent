@@ -1163,9 +1163,16 @@ async function loadJxaDarwinProcessApi(): Promise<DarwinProcessApi | undefined> 
     { resolve: (value: unknown) => void; reject: (reason: Error) => void }
   >();
   let nextId = 1;
+  const syncReference = () => {
+    const method = pending.size > 0 ? 'ref' : 'unref';
+    for (const handle of [child, child.stdin, child.stdout]) {
+      (handle as Partial<Record<typeof method, () => void>> | null)?.[method]?.();
+    }
+  };
   const fail = (error: Error) => {
     for (const entry of pending.values()) entry.reject(error);
     pending.clear();
+    syncReference();
   };
   child.once('error', fail);
   child.once('exit', () => fail(new Error('Darwin process helper exited')));
@@ -1182,6 +1189,7 @@ async function loadJxaDarwinProcessApi(): Promise<DarwinProcessApi | undefined> 
     const entry = pending.get(message.id);
     if (!entry) return;
     pending.delete(message.id);
+    syncReference();
     if (message.ok) entry.resolve(message.value);
     else entry.reject(new Error(message.error ?? 'Darwin process helper failed'));
   });
@@ -1193,6 +1201,7 @@ async function loadJxaDarwinProcessApi(): Promise<DarwinProcessApi | undefined> 
       }
       const id = nextId++;
       pending.set(id, { resolve, reject });
+      syncReference();
       child.stdin.write(`${JSON.stringify({ id, op, pid })}
 `);
     });
@@ -1202,12 +1211,6 @@ async function loadJxaDarwinProcessApi(): Promise<DarwinProcessApi | undefined> 
     child.kill();
     return undefined;
   }
-  const unrefStream = (stream: object | null) => {
-    if (stream && 'unref' in stream && typeof stream.unref === 'function') stream.unref();
-  };
-  child.unref();
-  unrefStream(child.stdin);
-  unrefStream(child.stdout);
   process.once('exit', () => {
     if (child.exitCode === null) child.kill();
   });
