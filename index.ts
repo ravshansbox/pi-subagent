@@ -1574,7 +1574,9 @@ async function trackJobDescendantsFast(
       }
     }
     if (discoveredJobPid) burstUntil = performance.now() + 200;
-    await delay(performance.now() < burstUntil ? 1 : 2, undefined, { ref: false });
+    await delay(performance.now() < burstUntil ? 1 : BASH_DESCENDANT_POLL_MS, undefined, {
+      ref: false,
+    });
   }
 }
 
