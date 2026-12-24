@@ -196,3 +196,57 @@ test(
     }
   },
 );
+
+async function runOneShotWithZsh(command: string) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-subagent-bg-zsh-'));
+  const { bashTool, handlers } = setupBackgroundBash({ shellPath: '/bin/zsh' });
+  const ctx = {
+    cwd: directory,
+    hasUI: false,
+    mode: 'print',
+    model: { provider: 'p', id: 'm', contextWindow: 1000 },
+    thinkingLevel: 'off',
+    isProjectTrusted: () => true,
+  };
+  try {
+    const result = await bashTool.execute('1', { command }, undefined, undefined, ctx);
+    const text: string = result.content[0]?.text ?? '';
+    const match = text.match(/Output: (.*output\.log)/);
+    expect(match, text).toBeTruthy();
+    return { text, log: fs.readFileSync(match![1]!, 'utf8') };
+  } finally {
+    for (const handler of handlers['session_shutdown'] ?? []) await handler();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+test(
+  'user configuring zsh as shellPath sees a successful background_bash command exit with code 0',
+  { timeout: 10000, skip: !fs.existsSync('/bin/zsh') },
+  async () => {
+    const { text, log } = await runOneShotWithZsh('echo ok');
+    expect(text).toContain('exited with code 0.');
+    expect(log).toBe('ok\n');
+  },
+);
+
+test(
+  'user configuring zsh as shellPath sees the real exit code of a failing background_bash command',
+  { timeout: 10000, skip: !fs.existsSync('/bin/zsh') },
+  async () => {
+    const { text, log } = await runOneShotWithZsh('exit 3');
+    expect(text).toContain('exited with code 3.');
+    expect(log).toBe('');
+  },
+);
+
+test(
+  'user configuring zsh as shellPath sees the terminating signal of a killed background_bash command',
+  { timeout: 30000, skip: !fs.existsSync('/bin/zsh') },
+  async () => {
+    for (const name of ['TERM', 'HUP', 'QUIT']) {
+      const { text } = await runOneShotWithZsh(`sh -c 'kill -${name} $$'`);
+      expect(text).toContain(`was terminated by signal SIG${name}.`);
+    }
+  },
+);

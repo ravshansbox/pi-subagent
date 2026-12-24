@@ -2302,10 +2302,10 @@ export default function (pi: ExtensionAPI) {
                 gateCommand,
                 `BUN_BE_BUN=1 ${shellQuote(process.execPath)} ${bunRuntimeFlags}-e ${shellQuote(helperScript)} &`,
                 `wait $!`,
-                `status=$?`,
+                `exit_status=$?`,
                 `trap - TERM HUP INT`,
-                `if [ "$status" -gt 128 ]; then kill -s "$((status - 128))" $$; fi`,
-                `exit "$status"`,
+                `if [ "$exit_status" -gt 128 ]; then exec /bin/sh -c 'kill "-$1" $$; exit "$2"' sh "$((exit_status - 128))" "$exit_status"; fi`,
+                `exit "$exit_status"`,
               ]
                 .filter(Boolean)
                 .join('\n');
