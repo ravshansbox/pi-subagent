@@ -2274,6 +2274,9 @@ export default function (pi: ExtensionAPI) {
         const helperScript = [
           `const { spawn } = require('node:child_process');`,
           `const os = require('node:os');`,
+          env['BUN_BE_BUN'] === undefined
+            ? `delete process.env.BUN_BE_BUN;`
+            : `process.env.BUN_BE_BUN = ${JSON.stringify(env['BUN_BE_BUN'])};`,
           `const child = spawn(process.env.PI_BACKGROUND_BASH_SHELL, [...JSON.parse(process.env.PI_BACKGROUND_BASH_SHELL_ARGS), process.env.PI_BACKGROUND_BASH_COMMAND], { stdio: 'inherit' });`,
           `child.on('error', (error) => { console.error(error.message); process.exit(1); });`,
           `child.on('exit', (code, signal) => {`,
@@ -2281,6 +2284,7 @@ export default function (pi: ExtensionAPI) {
           `  process.exit(code ?? 1);`,
           `});`,
         ].join('\n');
+        const bunRuntimeFlags = process.versions['bun'] ? '--no-env-file --config=/dev/null ' : '';
         const command =
           process.platform === 'win32'
             ? [
@@ -2296,7 +2300,7 @@ export default function (pi: ExtensionAPI) {
                 recordCommand,
                 signalCommand,
                 gateCommand,
-                `${shellQuote(process.execPath)} -e ${shellQuote(helperScript)} &`,
+                `BUN_BE_BUN=1 ${shellQuote(process.execPath)} ${bunRuntimeFlags}-e ${shellQuote(helperScript)} &`,
                 `wait $!`,
                 `status=$?`,
                 `trap - TERM HUP INT`,
