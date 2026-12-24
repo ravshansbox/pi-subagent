@@ -1163,10 +1163,12 @@ async function loadJxaDarwinProcessApi(): Promise<DarwinProcessApi | undefined> 
     { resolve: (value: unknown) => void; reject: (reason: Error) => void }
   >();
   let nextId = 1;
+  let keepAlive: NodeJS.Timeout | undefined;
   const syncReference = () => {
-    const method = pending.size > 0 ? 'ref' : 'unref';
-    for (const handle of [child, child.stdin, child.stdout]) {
-      (handle as Partial<Record<typeof method, () => void>> | null)?.[method]?.();
+    if (pending.size > 0) keepAlive ??= setInterval(() => {}, 1000);
+    else {
+      clearInterval(keepAlive);
+      keepAlive = undefined;
     }
   };
   const fail = (error: Error) => {
@@ -1193,6 +1195,9 @@ async function loadJxaDarwinProcessApi(): Promise<DarwinProcessApi | undefined> 
     if (message.ok) entry.resolve(message.value);
     else entry.reject(new Error(message.error ?? 'Darwin process helper failed'));
   });
+  for (const handle of [child, child.stdin, child.stdout]) {
+    (handle as { unref?: () => void } | null)?.unref?.();
+  }
   const request = (op: string, pid?: number): Promise<unknown> =>
     new Promise((resolve, reject) => {
       if (child.exitCode !== null || !child.stdin || child.stdin.destroyed) {
