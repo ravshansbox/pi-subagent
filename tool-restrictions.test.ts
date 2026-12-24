@@ -166,7 +166,7 @@ test('user with the default tools gets a subagent with bash, edit and write', as
 });
 
 test('user with one direct MCP tool gets a subagent that can still reach the other MCP tools', async () => {
-  const { reachable } = await delegate([], async (directory) => {
+  const { active, reachable } = await delegate([], async (directory) => {
     await writeFile(
       join(directory, 'mcp.json'),
       JSON.stringify({
@@ -185,6 +185,24 @@ test('user with one direct MCP tool gets a subagent that can still reach the oth
     'mcp__docs__fetch',
     'mcp__docs__search',
   ]);
+  expect(active).toContain('mcp__docs__search');
+});
+
+test('user who starts Pi with --no-mcp gets a subagent without MCP tools', async () => {
+  const { reachable } = await delegate(['--no-mcp'], async (directory) => {
+    await writeFile(
+      join(directory, 'mcp.json'),
+      JSON.stringify({
+        mcpServers: {
+          docs: {
+            command: process.execPath,
+            args: [fileURLToPath(new URL('./mcp-docs-server.mjs', import.meta.url))],
+          },
+        },
+      }),
+    );
+  });
+  expect(reachable.filter((name) => name.startsWith('mcp__'))).toStrictEqual([]);
 });
 
 test('user who removes MCP tools from Pi gets a subagent without MCP tools', async () => {

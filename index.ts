@@ -536,8 +536,6 @@ async function runSingleAgent({
   args.push('--tools', settings.tools.join(','));
   if (settings.excludeTools.length > 0)
     args.push('--exclude-tools', settings.excludeTools.join(','));
-  if (!settings.tools.some((tool) => tool.startsWith('mcp__') || MCP_RESOURCE_TOOLS.has(tool)))
-    args.push('--no-mcp');
   if (sameDirectory(effectiveCwd, defaultCwd)) {
     args.push(projectTrusted ? '--approve' : '--no-approve');
   }
@@ -2031,6 +2029,15 @@ export default function (pi: ExtensionAPI) {
   const parentOptions = parseArgs(process.argv.slice(2));
   const excludeTools = parentOptions.excludeTools ?? [];
   const extensionArgs: string[] = [];
+  const allowedTools = parentOptions.tools?.filter((entry) => !/^[+-]/.test(entry)) ?? [];
+  const mcpToolEntries =
+    allowedTools.length > 0
+      ? allowedTools.filter(
+          (entry) =>
+            entry.startsWith('mcp__') || entry.includes('*') || MCP_RESOURCE_TOOLS.has(entry),
+        )
+      : ['mcp__*', ...MCP_RESOURCE_TOOLS];
+  if (parentOptions.noMcp) extensionArgs.push('--no-mcp');
   if (parentOptions.noExtensions) extensionArgs.push('--no-extensions');
   if (parentOptions.noContextFiles) extensionArgs.push('--no-context-files');
   if (parentOptions.noSkills) extensionArgs.push('--no-skills');
@@ -2473,14 +2480,16 @@ export default function (pi: ExtensionAPI) {
         };
       const activeTools = pi.getActiveTools();
       const allTools = pi.getAllTools();
-      const tools = allTools
+      const reachableTools = allTools
         .filter(
           (tool) =>
             activeTools.includes(tool.name) ||
             tool.exposure === 'codemode' ||
             tool.exposure === 'deferred',
         )
-        .map((tool) => tool.name);
+        .map((tool) => tool.name)
+        .filter((name) => !name.startsWith('mcp__'));
+      const tools = [...new Set([...reachableTools, ...mcpToolEntries])];
       const nesting = { ...getNesting(), tools, activeTools, excludeTools, extensionArgs };
       const canRunInBackground = depth === 0 && (ctx.mode === 'tui' || ctx.mode === 'rpc');
       if (!canRunInBackground || !params.background)
