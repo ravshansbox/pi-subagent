@@ -1348,7 +1348,7 @@ test('user viewing a collapsed failure with a blank explicit error sees only the
   expect(lines).toStrictEqual(['failed subagent startup failed']);
 });
 
-test('user viewing a subagent result sees the provider, short model name and context percentage without cost', () => {
+test('user viewing a subagent result sees the provider, model name and context percentage without cost', () => {
   const lines = renderResults('single', [
     {
       label: 'subagent',
@@ -1360,7 +1360,7 @@ test('user viewing a subagent result sees the provider, short model name and con
     },
   ]);
   expect(lines).toStrictEqual([
-    'done subagent • anthropic/opus-5-5 • 12%/200k • R1k W300 • 2 turns',
+    'done subagent • anthropic/claude-opus-5-5 • 12%/200k • R1k W300 • 2 turns',
   ]);
 });
 
@@ -1437,7 +1437,7 @@ test('renders the parent context window for a finished subagent', async () => {
     .renderResult(result, { expanded: false }, plainTheme)
     .render(200)
     .map((line) => line.trimEnd());
-  expect(lines).toStrictEqual(['done subagent • anthropic/opus-5-5 • 0%/200k • 1 turn']);
+  expect(lines).toStrictEqual(['done subagent • anthropic/claude-opus-5-5 • 0%/200k • 1 turn']);
 });
 
 test('shows the thinking level after the model when the model can reason', async () => {
@@ -1448,7 +1448,9 @@ test('shows the thinking level after the model when the model can reason', async
     .renderResult(result, { expanded: false }, plainTheme)
     .render(200)
     .map((line) => line.trimEnd());
-  expect(lines).toStrictEqual(['done subagent • anthropic/opus-5-5:medium • 0%/200k • 1 turn']);
+  expect(lines).toStrictEqual([
+    'done subagent • anthropic/claude-opus-5-5:medium • 0%/200k • 1 turn',
+  ]);
 });
 
 for (const mode of ['single', 'parallel', 'chain']) {
@@ -1465,7 +1467,7 @@ for (const mode of ['single', 'parallel', 'chain']) {
         },
         expanded,
       );
-      expect(text).toContain('anthropic/sonnet-5-6:medium • R1k W300 • 2 turns');
+      expect(text).toContain('anthropic/claude-sonnet-5-6:medium • R1k W300 • 2 turns');
     });
   }
 }
@@ -1487,7 +1489,7 @@ test('user running a subagent on a model id with a slash sees the whole id after
 });
 
 for (const [task, expected] of [
-  ['reports-claude-model', 'anthropic/sonnet-5-6'],
+  ['reports-claude-model', 'anthropic/claude-sonnet-5-6'],
   ['reports-slash-model', 'openrouter/meta-llama/llama-4'],
 ] as const) {
   test(`user running a subagent without a parent model sees ${expected} from its reply`, async () => {
@@ -1512,7 +1514,7 @@ test('shows the cache hit rate of the last reply when it is below 80%', async ()
     .render(200)
     .map((line) => line.trimEnd());
   expect(lines).toStrictEqual([
-    'done subagent • anthropic/opus-5-5 • 0%/200k • R30 W20 CH30% • 1 turn',
+    'done subagent • anthropic/claude-opus-5-5 • 0%/200k • R30 W20 CH30% • 1 turn',
   ]);
 });
 

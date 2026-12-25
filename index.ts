@@ -106,8 +106,7 @@ function formatUsageStats(
 ): string {
   const parts: string[] = [];
   if (model) {
-    const name = model.replace(/^([^/]*\/)?claude-/, '$1');
-    parts.push(thinkingLevel ? `${name}:${thinkingLevel}` : name);
+    parts.push(thinkingLevel ? `${model}:${thinkingLevel}` : model);
   }
   if (usage.contextTokens && contextWindow) {
     const percent = ((usage.contextTokens / contextWindow) * 100).toFixed(0);
