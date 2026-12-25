@@ -2102,6 +2102,23 @@ export default function (pi: ExtensionAPI) {
   const backgroundBashJobs = new Map<number, BackgroundBashJob>();
   const subagentJobs = new Map<number, TrackedProcessJob>();
   let nextJobId = 1;
+  const heldSubagentResults: string[] = [];
+  let heldResultsTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const deliverSubagentResults = (ctx: ExtensionContext) => {
+    clearTimeout(heldResultsTimer);
+    while (heldSubagentResults.length > 0 && ctx.isIdle()) {
+      pi.sendMessage(
+        { customType: 'subagent-result', content: heldSubagentResults.shift()!, display: true },
+        { triggerTurn: true, deliverAs: 'followUp' },
+      );
+    }
+    if (heldSubagentResults.length === 0) return;
+    heldResultsTimer = setTimeout(() => deliverSubagentResults(ctx), JOB_POLL_MS);
+    heldResultsTimer.unref();
+  };
+
+  pi.on('agent_settled', (_event, ctx) => deliverSubagentResults(ctx));
 
   const forgetStoppedJob = async <Job extends TrackedProcessJob>(
     jobs: Map<number, Job>,
@@ -2139,6 +2156,8 @@ export default function (pi: ExtensionAPI) {
   pi.on('session_shutdown', async () => {
     const jobs = [...backgroundJobs.values()];
     backgroundJobs.clear();
+    heldSubagentResults.length = 0;
+    clearTimeout(heldResultsTimer);
     for (const job of jobs) job.controller.abort();
     const bashJobs = [...backgroundBashJobs.values()];
     backgroundBashJobs.clear();
@@ -2520,30 +2539,24 @@ export default function (pi: ExtensionAPI) {
       );
       backgroundJobs.set(jobId, { controller, done });
       updateStatus(ctx);
+      const sendSubagentResult = (content: string) => {
+        heldSubagentResults.push(content);
+        deliverSubagentResults(ctx);
+      };
       done.then(
         (result) => {
           if (!backgroundJobs.delete(jobId)) return;
           updateStatus(ctx);
           const output = result.content[0]?.type === 'text' ? result.content[0].text : '';
-          pi.sendMessage(
-            {
-              customType: 'subagent-result',
-              content: `Background subagent job ${jobId} ${result.isError ? 'failed' : 'finished'}:\n\n${output}`,
-              display: true,
-            },
-            { triggerTurn: true, deliverAs: 'followUp' },
+          sendSubagentResult(
+            `Background subagent job ${jobId} ${result.isError ? 'failed' : 'finished'}:\n\n${output}`,
           );
         },
         (error: unknown) => {
           if (!backgroundJobs.delete(jobId)) return;
           updateStatus(ctx);
-          pi.sendMessage(
-            {
-              customType: 'subagent-result',
-              content: `Background subagent job ${jobId} failed:\n\n${error instanceof Error ? error.message : String(error)}`,
-              display: true,
-            },
-            { triggerTurn: true, deliverAs: 'followUp' },
+          sendSubagentResult(
+            `Background subagent job ${jobId} failed:\n\n${error instanceof Error ? error.message : String(error)}`,
           );
         },
       );

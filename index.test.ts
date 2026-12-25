@@ -149,6 +149,7 @@ const ctx = {
   thinkingLevel: 'medium',
   mode: 'tui',
   isProjectTrusted: () => true,
+  isIdle: () => true,
 };
 
 type SentMessage = {
