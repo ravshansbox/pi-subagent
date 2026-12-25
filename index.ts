@@ -106,7 +106,7 @@ function formatUsageStats(
 ): string {
   const parts: string[] = [];
   if (model) {
-    parts.push(thinkingLevel ? `${model}:${thinkingLevel}` : model);
+    parts.push(thinkingLevel ? `${model} ${thinkingLevel}` : model);
   }
   if (usage.contextTokens && contextWindow) {
     const percent = ((usage.contextTokens / contextWindow) * 100).toFixed(0);
@@ -539,7 +539,7 @@ async function runSingleAgent({
     args.push(projectTrusted ? '--approve' : '--no-approve');
   }
   const model =
-    settings.provider && settings.model ? `${settings.provider}/${settings.model}` : undefined;
+    settings.provider && settings.model ? `${settings.provider} ${settings.model}` : undefined;
 
   const currentResult: SingleResult = {
     label,
@@ -687,7 +687,7 @@ async function runSingleAgent({
                 prompt > 0 ? ((usage.cacheRead || 0) / prompt) * 100 : undefined;
             }
             if (!currentResult.model && msg.model)
-              currentResult.model = msg.provider ? `${msg.provider}/${msg.model}` : msg.model;
+              currentResult.model = msg.provider ? `${msg.provider} ${msg.model}` : msg.model;
             if (msg.stopReason) currentResult.stopReason = msg.stopReason;
             if (msg.errorMessage) currentResult.errorMessage = msg.errorMessage;
           }

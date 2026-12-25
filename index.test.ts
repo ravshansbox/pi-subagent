@@ -706,7 +706,7 @@ test('shows the overridden model context window and thinking level', async () =>
     .renderResult(result, { expanded: false }, plainTheme)
     .render(200)
     .map((line) => line.trimEnd());
-  expect(lines).toStrictEqual(['done subagent • openai/gpt-5:high • 0%/100k • 1 turn']);
+  expect(lines).toStrictEqual(['done subagent • openai gpt-5 high • 0%/100k • 1 turn']);
 });
 
 test('inserts previous output literally in chained tasks', async () => {
@@ -1355,12 +1355,12 @@ test('user viewing a subagent result sees the provider, model name and context p
       exitCode: 0,
       usage: { ...usedUsage, cost: 0.5, contextTokens: 24000 },
       contextWindow: 200000,
-      model: 'anthropic/claude-opus-5-5',
+      model: 'anthropic claude-opus-5-5',
       messages: messagesWith('a.ts'),
     },
   ]);
   expect(lines).toStrictEqual([
-    'done subagent • anthropic/claude-opus-5-5 • 12%/200k • R1k W300 • 2 turns',
+    'done subagent • anthropic claude-opus-5-5 • 12%/200k • R1k W300 • 2 turns',
   ]);
 });
 
@@ -1437,7 +1437,7 @@ test('renders the parent context window for a finished subagent', async () => {
     .renderResult(result, { expanded: false }, plainTheme)
     .render(200)
     .map((line) => line.trimEnd());
-  expect(lines).toStrictEqual(['done subagent • anthropic/claude-opus-5-5 • 0%/200k • 1 turn']);
+  expect(lines).toStrictEqual(['done subagent • anthropic claude-opus-5-5 • 0%/200k • 1 turn']);
 });
 
 test('shows the thinking level after the model when the model can reason', async () => {
@@ -1449,7 +1449,7 @@ test('shows the thinking level after the model when the model can reason', async
     .render(200)
     .map((line) => line.trimEnd());
   expect(lines).toStrictEqual([
-    'done subagent • anthropic/claude-opus-5-5:medium • 0%/200k • 1 turn',
+    'done subagent • anthropic claude-opus-5-5 medium • 0%/200k • 1 turn',
   ]);
 });
 
@@ -1461,13 +1461,13 @@ for (const mode of ['single', 'parallel', 'chain']) {
         {
           exitCode: 0,
           usage: usedUsage,
-          model: 'anthropic/claude-sonnet-5-6',
+          model: 'anthropic claude-sonnet-5-6',
           thinkingLevel: 'medium',
           messages: [],
         },
         expanded,
       );
-      expect(text).toContain('anthropic/claude-sonnet-5-6:medium • R1k W300 • 2 turns');
+      expect(text).toContain('anthropic claude-sonnet-5-6 medium • R1k W300 • 2 turns');
     });
   }
 }
@@ -1485,12 +1485,12 @@ test('user running a subagent on a model id with a slash sees the whole id after
     .renderResult(result, { expanded: false }, plainTheme)
     .render(200)
     .map((line) => line.trimEnd());
-  expect(lines).toStrictEqual(['done subagent • openrouter/meta-llama/llama-4 • 1 turn']);
+  expect(lines).toStrictEqual(['done subagent • openrouter meta-llama/llama-4 • 1 turn']);
 });
 
 for (const [task, expected] of [
-  ['reports-claude-model', 'anthropic/claude-sonnet-5-6'],
-  ['reports-slash-model', 'openrouter/meta-llama/llama-4'],
+  ['reports-claude-model', 'anthropic claude-sonnet-5-6'],
+  ['reports-slash-model', 'openrouter meta-llama/llama-4'],
 ] as const) {
   test(`user running a subagent without a parent model sees ${expected} from its reply`, async () => {
     const tool = getTool();
@@ -1514,7 +1514,7 @@ test('shows the cache hit rate of the last reply when it is below 80%', async ()
     .render(200)
     .map((line) => line.trimEnd());
   expect(lines).toStrictEqual([
-    'done subagent • anthropic/claude-opus-5-5 • 0%/200k • R30 W20 CH30% • 1 turn',
+    'done subagent • anthropic claude-opus-5-5 • 0%/200k • R30 W20 CH30% • 1 turn',
   ]);
 });
 
