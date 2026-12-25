@@ -2,6 +2,10 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from 'vitest';
 
+const noFfiArguments = process.allowedNodeEnvironmentFlags.has('--no-experimental-ffi')
+  ? ['--no-experimental-ffi']
+  : [];
+
 const vitest = fileURLToPath(new URL('./node_modules/vitest/vitest.mjs', import.meta.url));
 
 test(
@@ -11,7 +15,7 @@ test(
     const result = spawnSync(
       process.execPath,
       [
-        '--no-experimental-ffi',
+        ...noFfiArguments,
         vitest,
         'run',
         fileURLToPath(new URL('./detached-system-binary.test.ts', import.meta.url)),
@@ -31,7 +35,7 @@ test(
     const result = spawnSync(
       process.execPath,
       [
-        '--no-experimental-ffi',
+        ...noFfiArguments,
         vitest,
         'run',
         fileURLToPath(new URL('./stop-without-ps.test.ts', import.meta.url)),

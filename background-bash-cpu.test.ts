@@ -9,6 +9,10 @@ import { expect, test } from 'vitest';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
+const noFfiArguments = process.allowedNodeEnvironmentFlags.has('--no-experimental-ffi')
+  ? ['--no-experimental-ffi']
+  : [];
+
 const run = promisify(execFile);
 
 async function cpuSeconds(rootPid: number) {
@@ -83,7 +87,7 @@ test(
       const pi = spawn(
         process.execPath,
         [
-          '--no-experimental-ffi',
+          ...noFfiArguments,
           fileURLToPath(
             new URL('./bundle/cli.js', import.meta.resolve('@earendil-works/pi-coding-agent')),
           ),
