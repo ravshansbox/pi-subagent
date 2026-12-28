@@ -2146,9 +2146,10 @@ export default function (pi: ExtensionAPI) {
   const updateStatus = (ctx: ExtensionContext) => {
     if (!ctx.hasUI) return;
     const count = backgroundJobs.size;
+    const text = count > 0 ? `${count} subagent${count > 1 ? 's' : ''}` : undefined;
     ctx.ui.setStatus(
       'subagent',
-      count > 0 ? `${count} subagent${count > 1 ? 's' : ''}` : undefined,
+      text !== undefined && ctx.mode === 'tui' ? ctx.ui.theme.fg('dim', text) : text,
     );
   };
 

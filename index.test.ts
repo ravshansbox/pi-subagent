@@ -1914,7 +1914,10 @@ test('user starting a background subagent that fails unexpectedly sees the statu
   const uiCtx = {
     ...ctx,
     hasUI: true,
-    ui: { setStatus: (_key: string, text: string | undefined) => statuses.push(text) },
+    ui: {
+      setStatus: (_key: string, text: string | undefined) => statuses.push(text),
+      theme: { fg: (_color: string, text: string) => text },
+    },
     isProjectTrusted: () => {
       throw new Error('cannot read project trust');
     },
@@ -1955,7 +1958,10 @@ test('keeps a failing background parallel job tracked until its sibling exits', 
   const uiCtx = {
     ...ctx,
     hasUI: true,
-    ui: { setStatus: (_key: string, text: string | undefined) => statuses.push(text) },
+    ui: {
+      setStatus: (_key: string, text: string | undefined) => statuses.push(text),
+      theme: { fg: (_color: string, text: string) => text },
+    },
     modelRegistry,
   };
   try {
@@ -2000,18 +2006,27 @@ test('keeps a background subagent running when the tool call is aborted', async 
   expect(sent[0]!.message.content).toMatch(/finished:\n\ndone: Task: one$/);
 });
 
-test('shows running background subagents in the status line', async () => {
+test('user in the terminal sees running background subagents dimmed in the status line', async () => {
   const { tool, sent } = loadExtension();
   const statuses: (string | undefined)[] = [];
   const uiCtx = {
     ...ctx,
     hasUI: true,
-    ui: { setStatus: (_key: string, text: string | undefined) => statuses.push(text) },
+    mode: 'tui',
+    ui: {
+      setStatus: (_key: string, text: string | undefined) => statuses.push(text),
+      theme: { fg: (color: string, text: string) => `<${color}>${text}` },
+    },
   };
   await tool.execute('1', { task: 'one', background: true }, undefined, undefined, uiCtx);
   await tool.execute('2', { task: 'two', background: true }, undefined, undefined, uiCtx);
   await waitFor(() => sent.length === 2);
-  expect(statuses).toStrictEqual(['1 subagent', '2 subagents', '1 subagent', undefined]);
+  expect(statuses).toStrictEqual([
+    '<dim>1 subagent',
+    '<dim>2 subagents',
+    '<dim>1 subagent',
+    undefined,
+  ]);
 });
 
 test('refuses more than 5 running background subagents', async () => {
