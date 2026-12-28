@@ -51,7 +51,7 @@ test(
       thinkingLevel: 'off',
       isProjectTrusted: () => true,
     };
-    const helper = `const {spawn}=require('node:child_process');const fs=require('node:fs');const c=spawn('/bin/sleep',['60'],{detached:true,stdio:'ignore',env:{...process.env}});if(!c.pid)process.exit(1);c.unref();const target=${JSON.stringify(pidFile)};fs.writeFileSync(target+'.tmp',String(c.pid));fs.renameSync(target+'.tmp',target);`;
+    const helper = `const {spawn}=require('node:child_process');const fs=require('node:fs');const c=spawn('/bin/sleep',['60'],{detached:true,stdio:'ignore',env:{...process.env}});if(!c.pid)process.exit(1);c.unref();const target=${JSON.stringify(pidFile)};fs.writeFileSync(target+'.tmp',String(c.pid));fs.renameSync(target+'.tmp',target);setTimeout(()=>{},1000);`;
     const result = await bashTool.execute(
       '1',
       { command: `${JSON.stringify(process.execPath)} -e ${JSON.stringify(helper)}` },
