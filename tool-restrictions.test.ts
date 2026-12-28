@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
+import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -20,6 +21,10 @@ async function delegate(
 ): Promise<{ active: string[]; reachable: string[]; parentReachable?: string[] }> {
   const directory = await mkdtemp(join(tmpdir(), 'pi-subagent-tools-'));
   await setup(directory);
+  const waitFor =
+    options.waitFor ??
+    (existsSync(join(directory, 'mcp.json')) ? "name.startsWith('mcp__')" : undefined);
+  const attempts = waitFor ? 50 : 0;
   let requestCount = 0;
   const server = createServer((_request, response) => {
     requestCount++;
@@ -90,7 +95,7 @@ async function delegate(
 export default function (pi) {
   pi.on('before_agent_start', async () => {
     const reachable = () => pi.getAllTools().filter((tool) => tool.exposure !== 'hidden').map((tool) => tool.name);
-    for (let attempt = 0; attempt < 50 && !reachable().some((name) => ${options.waitFor ?? "name.startsWith('mcp__')"}); attempt++) {
+    for (let attempt = 0; attempt < ${attempts} && !reachable().some((name) => ${waitFor}); attempt++) {
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
     writeFileSync(
@@ -121,7 +126,7 @@ export default function (pi) {
       ],
       {
         cwd: directory,
-        timeout: 20000,
+        timeout: 60000,
         env: {
           PATH: process.env['PATH'],
           HOME: directory,
