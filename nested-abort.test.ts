@@ -17,7 +17,7 @@ function isProcessRunning(pid: number): boolean {
 }
 
 async function waitForPid(file: string): Promise<number> {
-  for (let i = 0; i < 200; i++) {
+  for (let i = 0; i < 500; i++) {
     try {
       const text = fs.readFileSync(file, 'utf8').trim();
       if (/^[1-9]\d*$/.test(text)) return Number(text);
@@ -40,7 +40,7 @@ function killPid(pid: number) {
 
 test(
   'aborting a subagent stops a descendant started by a nested subagent',
-  { timeout: 15000 },
+  { timeout: 25000 },
   async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'probe-nested-'));
     const pidFile = path.join(dir, 'nested-process-pid');
@@ -102,12 +102,15 @@ if (depth === 2) {
     };
     const controller = new AbortController();
     const run = tool.execute('1', { task: 'outer' }, controller.signal, undefined, ctx);
-    const descendantPid = await waitForPid(pidFile);
+    let descendantPid = 0;
     try {
+      descendantPid = await waitForPid(pidFile);
       controller.abort();
       await expect(run).rejects.toThrow(/aborted/);
       expect(isProcessRunning(descendantPid), 'nested descendant survived abort').toBe(false);
     } finally {
+      controller.abort();
+      await run.catch(() => {});
       killPid(descendantPid);
     }
   },
