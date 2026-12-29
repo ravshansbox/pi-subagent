@@ -1971,7 +1971,7 @@ function formatModelsByProvider(
   }
   return [...byProvider.keys()]
     .sort()
-    .flatMap((provider) => ['', provider, ...byProvider.get(provider)!.sort()])
+    .flatMap((provider) => ['', `Provider: ${provider}`, ...byProvider.get(provider)!.sort()])
     .join('\n');
 }
 

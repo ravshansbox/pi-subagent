@@ -1721,7 +1721,7 @@ test('list_models lists current defaults and the provider models with thinking l
       'Current thinking level: medium',
       'Thinking levels: off, minimal, low, medium, high, xhigh, max',
       '',
-      'anthropic',
+      'Provider: anthropic',
       '  claude-opus-5-5: off, minimal, low, medium, high, xhigh, max',
     ].join('\n'),
   );
@@ -1795,15 +1795,17 @@ test('search_models matches provider and model id keywords with repeated tokens 
     );
     return result.content[0]?.text;
   };
-  expect(await search('claude 5.5')).toBe(['anthropic', '  claude-opus-5-5: off'].join('\n'));
-  expect(await search('sol 6.2')).toBe(['openai', '  sol-6-2: off'].join('\n'));
-  expect(await search('astra 6.3')).toBe(['google', '  astra-6-3: off'].join('\n'));
+  expect(await search('claude 5.5')).toBe(
+    ['Provider: anthropic', '  claude-opus-5-5: off'].join('\n'),
+  );
+  expect(await search('sol 6.2')).toBe(['Provider: openai', '  sol-6-2: off'].join('\n'));
+  expect(await search('astra 6.3')).toBe(['Provider: google', '  astra-6-3: off'].join('\n'));
   expect(await search('ANTHROPIC claude_sonnet')).toBe(
-    ['anthropic', '  claude-sonnet-4: off, minimal, low, medium, high'].join('\n'),
+    ['Provider: anthropic', '  claude-sonnet-4: off, minimal, low, medium, high'].join('\n'),
   );
   expect(await search('anthropic')).toBe(
     [
-      'anthropic',
+      'Provider: anthropic',
       '  claude-opus-4-5: off',
       '  claude-opus-5-5: off',
       '  claude-sonnet-4: off, minimal, low, medium, high',
@@ -2499,6 +2501,6 @@ test('search_models finds models by a keyword after a slash in the model id', as
     { ...ctx, modelRegistry },
   );
   expect(result.content[0]?.text).toBe(
-    ['openrouter', '  anthropic/claude-opus-5-5: off'].join('\n'),
+    ['Provider: openrouter', '  anthropic/claude-opus-5-5: off'].join('\n'),
   );
 });
